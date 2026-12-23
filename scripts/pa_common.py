@@ -47,7 +47,8 @@ LOCK_NAME = "lock"
 LOCK_STALE_SECONDS = 3 * 3600
 
 DEFAULT_CONFIG = {
-    "planner_cmd": ["claude", "-p", "--tools", "", "--strict-mcp-config"],
+    "planner_cmd": ["claude", "-p", "--tools", "", "--strict-mcp-config",
+                    "--settings", '{"disableAllHooks":true}'],
     "planner_timeout": 900,
     "session_digest_cmd": None,
     "sessions_dir": None,

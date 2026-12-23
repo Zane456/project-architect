@@ -86,7 +86,8 @@ class TmpCase(unittest.TestCase):
 class ConfigTests(TmpCase):
     def test_defaults_match_the_documented_table(self):
         cfg = pc.load_config(self.root)
-        self.assertEqual(cfg["planner_cmd"], ["claude", "-p", "--tools", "", "--strict-mcp-config"])
+        self.assertEqual(cfg["planner_cmd"], ["claude", "-p", "--tools", "", "--strict-mcp-config",
+                          "--settings", '{"disableAllHooks":true}'])
         self.assertEqual(cfg["planner_timeout"], 900)
         self.assertIsNone(cfg["session_digest_cmd"])
         self.assertIsNone(cfg["sessions_dir"])

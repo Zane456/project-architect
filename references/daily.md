@@ -75,7 +75,7 @@ All optional. Edited directly, not through a plan; name the change in the report
 
 | Key | Default | Meaning |
 |---|---|---|
-| `planner_cmd` | `["claude", "-p", "--tools", "", "--strict-mcp-config"]` | command that reads the prompt on stdin and prints the plan; replace to use another model or provider |
+| `planner_cmd` | `["claude", "-p", "--tools", "", "--strict-mcp-config", "--settings", "{\"disableAllHooks\":true}"]` | hooks are off so that the user's own session hooks neither record this call nor add text to the plan; a replacement `claude` command keeps that option. Command that reads the prompt on stdin and prints the plan; replace to use another model or provider |
 | `planner_timeout` | `900` | seconds per planner call (a malformed answer is asked for once more) |
 | `session_digest_cmd` | none | command printing a digest of today's sessions for this project; when unset, `pa_sessions.py` reads the transcripts of the agents it knows. Set it for an agent it does not know |
 | `sessions_dir` | derived from the project path | where the agent stores this project's session transcripts; when set, only this folder is read |
