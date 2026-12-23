@@ -4,9 +4,9 @@ English | [简体中文](README.zh-CN.md)
 
 # project-architect
 
-<img src="docs/hero-en.png" alt="project-architect: an agent skill that tidies a project folder, its AGENTS.md rules and its project memory, with undo" width="640" />
+<img src="docs/hero-en.png" alt="project-architect: agent skill that tidies a messy project folder, its CLAUDE.md or AGENTS.md rules and its project memory, with undo" width="640" />
 
-**An agent skill that tidies one project folder, writes down where things go, and can take every move back.**
+**Tidy a messy project folder and its CLAUDE.md or AGENTS.md, and undo it if you don't like the result.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Platform: Claude Code | Codex | pi](https://img.shields.io/badge/Platform-Claude%20Code%20%7C%20Codex%20%7C%20pi-blueviolet.svg)]()
@@ -19,25 +19,27 @@ English | [简体中文](README.zh-CN.md)
 
 ## Features
 
-1. **You find files by their names.** Each file goes where its folder name says it is, and old versions move to an archive.
-2. **Your agent stops guessing.** One short rule file tells it where things are, where new files go and what it must not touch.
-3. **Decisions stay findable.** What you are doing now and what you decided, with dates, each have their own file.
-4. **You can take it back.** Old files are archived, not deleted. One command puts a whole run back, and edits you made afterwards are kept.
-5. **Any kind of project.** Office documents, code, research, a move, a small business.
+1. **A rule file your agent can follow.** A long, stale CLAUDE.md or AGENTS.md is rebuilt into a short one that says where things are, where new files go and what to leave alone.
+2. **Files you can find again.** A messy project folder gets a folder structure with clear names, and old versions move to an archive.
+3. **A new session knows where you stopped.** Current status and dated decisions are kept in project files that any session can read.
+4. **You can undo it.** Your files are archived, not deleted. One command puts a run back and keeps the edits you made since. The last 30 runs can be undone.
+5. **Not only for code.** Use it for office documents, research, a house move or a small business.
 
 ---
 
 ## What It Is
 
-A skill for coding agents such as Claude Code and Codex. Point it at one project folder and ask for a tidy-up. The agent reads your rules and files, writes a plan, and scripts carry it out. The scripts log each step before doing it and refuse moves they can see would break something: a script that names the file, a Python import, a hook, a link from outside.
-
-I built it because my project folders kept rotting. The rule file said one thing, the disk said another, and each new session started by asking where things were.
+An agent skill for Claude Code, Codex and pi. It organizes the files, the rules and the project memory of one folder. Open the folder in your agent and ask it to tidy this project folder. The agent reads your rules and files and writes a plan. Scripts carry it out and log each step first.
 
 It acts first and reports after. If you only want a check, say "don't change anything".
 
-The break check reads text and does not run your code. It cannot see a path a program builds from pieces, so look over the report after tidying a code project.
+CLAUDE.md is usually renamed to AGENTS.md, so that other agents read the same rules. It keeps its name when renaming would break something.
 
-Caches your own rules list as disposable go to a trash folder, which keeps the last 30 runs.
+The scripts refuse moves they can see would break something, such as a file that a script, an import or a hook uses. This check reads text and does not run your code. It cannot see a path that a program builds from pieces, so read the report after tidying a code project.
+
+If undo cannot tell a change apart from your later work, it leaves that part alone and tells you. Caches that your own rules list as disposable go to a trash folder, which is emptied after 30 runs.
+
+I built it because my project folders kept rotting. The rule file said one thing, the disk said another, and each new session started by asking where things were.
 
 ---
 
@@ -140,7 +142,13 @@ project-architect/
 
 Needs Python 3.9 or newer. Tested on macOS. Linux should work but has not been tested. Windows is not supported.
 
-Claude Code:
+With one command. It asks which agents to install for:
+
+```bash
+npx skills add Zane456/project-architect -g
+```
+
+Or with git, for Claude Code:
 
 ```bash
 git clone https://github.com/Zane456/project-architect ~/.claude/skills/project-architect
