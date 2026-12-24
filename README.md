@@ -101,29 +101,31 @@ project-architect/
 │   ├── standard.md           # what good rules, layout, names and memory look like
 │   ├── plan-format.md        # the plan file, and what is refused
 │   ├── scan-and-markers.md   # the markers in a rule file and every problem the scan reports
-│   └── daily.md              # the nightly run and its settings
+│   └── daily.md              # automatic tidying and its settings
 ├── scripts/
 │   ├── pa_scan.py            # finds problems; changes nothing
 │   ├── pa_apply.py           # carries out a plan and logs each step first
 │   ├── pa_undo.py            # takes a run back
 │   ├── pa_refs.py            # finds code that a move would break
 │   ├── pa_report.py          # lists what the final message must cover
-│   ├── pa_daily.py           # the nightly run
-│   ├── pa_sessions.py        # reads the day's agent conversations for the nightly run
-│   ├── pa_schedule.py        # installs or removes the nightly schedule
+│   ├── pa_daily.py           # the automatic run
+│   ├── pa_sessions.py        # reads the day's agent conversations for the automatic run
+│   ├── pa_schedule.py        # installs or removes automatic tidying
+│   ├── pa_hooks.py           # the "when opened" settings for each agent
 │   └── pa_common.py          # code the other scripts share
 ├── assets/
-│   └── planner-prompt.md     # the prompt for the nightly planner
+│   └── planner-prompt.md     # the prompt for the automatic run
 ├── tests/
 │   ├── test_agents_name.py   # moving from CLAUDE.md to AGENTS.md
 │   ├── test_apply.py         # carrying out plans
 │   ├── test_borrowed.py      # moved paths, dead commands, wiki links
 │   ├── test_common.py        # shared code, hiding of secrets
-│   ├── test_daily.py         # the nightly run
+│   ├── test_daily.py         # the automatic run
+│   ├── test_on_open.py       # tidying when opened
 │   ├── test_refs.py          # moves that would break code
 │   ├── test_report.py        # the report list
 │   ├── test_scan.py          # every problem the scan reports
-│   ├── test_schedule.py      # the schedule
+│   ├── test_schedule.py      # installing and removing
 │   ├── test_second_batch.py  # later fixes
 │   ├── test_sessions.py      # reading conversations
 │   └── test_undo.py          # taking runs back
@@ -162,7 +164,12 @@ git clone https://github.com/Zane456/project-architect ~/.agents/skills/project-
 
 Then open your project folder in the agent and say "tidy this project folder".
 
-A nightly run is optional and off until you ask for it. It sends your rule files, file names, short excerpts and that day's agent conversations about the project to the model you configure (`claude -p` by default). Known key formats are blanked out first.
+Automatic tidying is optional and off until you ask for it. You pick one when you install it:
+
+- **When opened**: opening the folder in your agent starts a tidy in the background, at most once a day. Works with Claude Code, Codex, Grok, pi and Antigravity. Each asks you to allow it once.
+- **At night**: runs at a fixed time, whether or not you open the folder.
+
+Either can be set to run only every few days. It calls no model when neither the folder nor its conversations changed. Otherwise it sends your rule files, file names, short excerpts and that day's agent conversations about the project to the model you configure (`claude -p` by default). Known key formats are blanked out first.
 
 Run the tests:
 

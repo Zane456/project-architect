@@ -3,6 +3,7 @@
 
     python3 pa_daily.py --root <project> [--dry-run] [--force]
     python3 pa_daily.py --root <project> --hook-summary
+    python3 pa_daily.py --root <project> --on-open
 
 Pipeline: lock -> fingerprint and session check (stops with "No change since
 last run" before any model is called) -> planner input built by this script
@@ -23,7 +24,9 @@ state.json and pending.json are written here either way.
 
 --dry-run plans, asks pa_apply.py what it would do, prints both and changes
 nothing at all, the state directory included. --hook-summary prints at most
-three lines for a SessionStart hook and never fails.
+three lines for a session-start hook and never fails. --on-open, for the same
+hook of any agent, prints those lines, then starts this script in the
+background with --every and returns at once.
 
 Exit codes: 0 done (changes applied, or no change), 1 the run failed (see
 last-report.md), 2 bad arguments, 5 another run holds the lock.
@@ -32,6 +35,7 @@ Standard library only, Python 3.9+.
 """
 import argparse
 import copy
+import datetime
 import json
 import os
 import re
@@ -40,6 +44,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 SCRIPTS = os.path.dirname(os.path.abspath(__file__))
@@ -74,6 +79,11 @@ LOG_KEEP_BYTES = 64 * 1024
 HOOK_SEEN = "hook-seen"       # run id of the last report the hook showed
 HOOK_PREFIX = "[project-architect] "
 STALE_RUN_SECONDS = 48 * 3600
+BACKGROUND_ENV = "PA_BACKGROUND"   # set for a run started by --on-open: its own agent
+                                   # calls may fire session hooks, which must not start another
+SESSION_ENV = ("CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_CHILD_SESSION",
+               "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_PROJECT_DIR", "CLAUDE_ENV_FILE")
+STDIN_WAIT = 1.0              # seconds a hook waits for its input
 MAX_GROUP_ITEMS = 8
 INFO_FINDING_TYPES = ("nested-repo",)   # information, never an open item
 # A refusal for one of these reasons may not hold tomorrow: plan again then.
@@ -119,6 +129,24 @@ def one_line(value, limit=200):
 
 def local_time(epoch=None):
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(epoch))
+
+
+def today():
+    """The local date, as the once-a-day limit counts it."""
+    return time.strftime("%Y-%m-%d")
+
+
+def planned_within(state, days):
+    """Whether a run called the planner in the last ``days`` days, today
+    included. A failed run holds the next one back for today only."""
+    last = (state or {}).get("last_planned_on")
+    if (state or {}).get("last_status") == "failed":
+        days = 1
+    try:
+        gone = datetime.date.today() - datetime.date.fromisoformat(last)
+    except (TypeError, ValueError):
+        return False
+    return 0 <= gone.days < days
 
 
 def _first(d, *names):
@@ -1436,6 +1464,11 @@ class Run(object):
         if config_error:
             raise RunFailed("config.json cannot be used (%s)" % one_line(config_error, 160),
                             outcome="nothing applied")
+        if self.args.every and planned_within(self.state, self.args.every):
+            # the attempt is noted: a run that is not due yet is not an overdue one
+            self.save_state(last_attempt_at=pa_sessions.iso_utc(self.started))
+            print("Not due yet, last run %s" % self.state["last_planned_on"])
+            return EXIT_OK
         fingerprint = pc.fingerprint(self.root, self.config)
         cursor = pa_sessions.parse_time(self.state.get("session_cursor"))
         digest_text, digest_ok = self.get_digest(
@@ -1449,6 +1482,8 @@ class Run(object):
             self.root, self.config, scan, digest_text,
             [q for q in questions if question_is_open(q)], self.state.get("refused") or (),
             now=self.started)
+        # written before the call: a run killed half-way has used today's call too
+        self.save_state(last_planned_on=today())
         plan = self.plan(prompt)
         if plan["actions"]:
             code, result = self.apply(plan)
@@ -1694,10 +1729,11 @@ class Run(object):
 
 # ------------------------------------------------------------ hook summary
 
-def hook_lines(root):
-    """At most three lines for the SessionStart hook: the verdict of a report
-    not shown yet, open questions, a run that is overdue. Marks the report
-    as shown."""
+def hook_lines(root, scheduled=True):
+    """At most three lines for the session-start hook: the verdict of a report
+    not shown yet, open questions, a run that is overdue (``scheduled`` only:
+    a run that starts on opening is never overdue). Marks the report as
+    shown."""
     try:
         config = pc.load_config(root)
     except Exception:
@@ -1741,7 +1777,7 @@ def hook_lines(root):
                      % (HOOK_PREFIX, open_n, "" if open_n == 1 else "s",
                         "s" if open_n == 1 else "", os.path.join(sd, "pending.json")))
     last = pa_sessions.parse_time(state.get("last_attempt_at"))
-    if last is not None and time.time() - last > STALE_RUN_SECONDS:
+    if scheduled and last is not None and time.time() - last > STALE_RUN_SECONDS:
         lines.append("%sno daily run since %s — check the schedule with pa_schedule.py status"
                      % (HOOK_PREFIX, local_time(last)))
     return lines[:3]
@@ -1760,15 +1796,149 @@ def hook_summary(root):
     return EXIT_OK
 
 
-def _hook_root(argv):
+def hook_input():
+    """The JSON object an agent's hook passes on stdin, or {}. Waits at most
+    ``STDIN_WAIT`` seconds: some agents pass nothing and leave stdin open."""
+    box = []
+
+    def work():
+        raw = b""
+        try:
+            while len(raw) < 1 << 20:
+                part = os.read(0, 65536)
+                raw += part
+                try:
+                    box.append(json.loads(raw.decode("utf-8", "replace")))
+                    return
+                except ValueError:
+                    if not part:
+                        return
+        except (OSError, ValueError):
+            pass
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    t.join(STDIN_WAIT)
+    return box[0] if box and isinstance(box[0], dict) else {}
+
+
+def not_an_opening(root, data, env):
+    """Why this is not the user opening the project, or None. Such a session
+    starts nothing and is shown nothing, so the report stays unread."""
+    if env.get(BACKGROUND_ENV):
+        return "started by a background run"
+    if env.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk") \
+            or env.get("CLAUDE_CODE_REMOTE") == "true":
+        return "nobody is at the keyboard"
+    if data.get("source") in ("compact", "fork"):
+        return "the user is in the middle of something"
+    cwd = data.get("cwd")
+    if not isinstance(cwd, str) or not cwd:
+        cwd = os.getcwd()
+    here = os.path.realpath(cwd)
+    while not os.path.samefile(here, root):     # not by name: the disk may ignore case
+        up = os.path.dirname(here)
+        if up == here:
+            return "the session is in another folder"      # a copy of the project
+        here = up
+    return None
+
+
+def why_not_start(root, config, every=1):
+    """Why opening the project does not start a run now, or None."""
+    if not pc.inside_root(root, pc.state_rel(root, config)):
+        return "the state directory is outside the project"
+    if pc.live_lock(root, config) is not None:
+        return "a run is going on"
+    state, _ = _read_object(os.path.join(str(pc.state_dir(root, config)), "state.json"))
+    if planned_within(state, every):
+        return "not due yet"
+    return None
+
+
+def start_background(root, config, every=1):
+    """Start the daily run in a session of its own, so that closing the
+    window does not stop it. Its output goes to the daily log."""
+    sd = str(pc.state_dir(root, config))
+    os.makedirs(sd, exist_ok=True)
+    # the opened session's own marks must not reach the planner's session
+    env = {k: v for k, v in os.environ.items()
+           if k != "CLAUDECODE" and k not in SESSION_ENV}
+    env[BACKGROUND_ENV] = "1"
+    with open(os.path.join(sd, LOG_NAME), "ab") as log:
+        subprocess.Popen([sys.executable or "python3", os.path.abspath(__file__),
+                          "--root", root, "--every", str(every)],
+                         stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                         cwd=root, env=env, start_new_session=True)
+
+
+def show(lines, agent):
+    """Print hook lines the way ``agent`` reads them; plain text by default."""
+    text = "\n".join(" ".join(x.splitlines())[:400] for x in lines)
+    if agent == "agy":           # accepts nothing but JSON
+        text = json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": text}}]}
+                          if text else {}, ensure_ascii=False)
+    elif agent == "codex" and text:      # takes text that starts with "[" for broken JSON
+        text = json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
+                                                  "additionalContext": text}}, ensure_ascii=False)
+    elif agent == "grok" and text:
+        text = json.dumps({"systemMessage": text}, ensure_ascii=False)
+    if text:
+        print(text)
+
+
+def on_open(root, agent=None, every=None):
+    """The session-start hook of the "when opened" choice. Never raises,
+    always returns 0, does not wait for the run."""
+    lines = []
+    if os.environ.get("GROK_HOOK_EVENT"):       # Grok runs Claude Code's hooks as well
+        agent = "grok"
+    try:
+        lines = _open(root, int(every) if str(every).isdigit() and int(every) else 1)
+    except BaseException:
+        pass
+    try:
+        show(lines, agent)
+    except BaseException:
+        pass
+    return EXIT_OK
+
+
+def _open(root, every):
+    if not isinstance(root, str) or not os.path.isdir(root):
+        return []
+    root = os.path.abspath(root)
+    if not_an_opening(root, hook_input(), os.environ) is not None:
+        return []
+    try:
+        config = pc.load_config(root)
+    except pc.ConfigError:
+        config = copy.deepcopy(pc.DEFAULT_CONFIG)   # the run reports it
+    record, _ = _read_object(os.path.join(str(pc.state_dir(root, config)), "schedule.json"))
+    if (record or {}).get("when") != "open":    # uninstalled, but a user-wide hook line stayed
+        return []
+    if isinstance(record.get("every"), int) and record["every"] > 0:
+        every = record["every"]         # a hook line added by hand may hold an older one
+    lines = []
+    if why_not_start(root, config, every) is None:
+        try:
+            start_background(root, config, every)
+            lines.append(HOOK_PREFIX + "checking this folder in the background; files may move in "
+                         "the next few minutes. If a path is gone, look for the file again before "
+                         "recreating it.")
+        except OSError as e:
+            lines.append(HOOK_PREFIX + "the background run could not start (%s)" % one_line(e, 120))
+    return lines + hook_lines(root, scheduled=False)
+
+
+def _hook_root(argv, option="--root"):
     """The value of --root, read without argparse: a hook must not exit with
     a usage error whatever its command line looks like."""
     root = None
     for i, a in enumerate(argv):
-        if a == "--root" and i + 1 < len(argv):
+        if a == option and i + 1 < len(argv):
             root = argv[i + 1]
-        elif a.startswith("--root="):
-            root = a[len("--root="):]
+        elif a.startswith(option + "="):
+            root = a[len(option) + 1:]
     return root
 
 
@@ -1791,6 +1961,13 @@ def build_parser():
                     help="print at most three lines when a report is unread, questions are "
                          "pending or the run is overdue; nothing otherwise (for a "
                          "SessionStart hook)")
+    ap.add_argument("--on-open", action="store_true",
+                    help="for a session-start hook: print those lines, start the run in the "
+                         "background unless it is not due yet (--every, default 1), return at once")
+    ap.add_argument("--agent", help="with --on-open: the agent whose hook this is, for the "
+                                    "output format it reads")
+    ap.add_argument("--every", type=int, metavar="DAYS",
+                    help="stop when a run called the planner in the last DAYS days (1: today)")
     ap.add_argument("--planner-cmd", help="planner command for this run instead of config "
                                           "planner_cmd (one shell-style string)")
     ap.add_argument("--scan-cmd", help="command used instead of pa_scan.py "
@@ -1806,9 +1983,14 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if "--hook-summary" in argv:
         return hook_summary(_hook_root(argv))
+    if "--on-open" in argv:
+        return on_open(_hook_root(argv), _hook_root(argv, "--agent"), _hook_root(argv, "--every"))
     args = build_parser().parse_args(argv)
     if not os.path.isdir(args.root):
         sys.stderr.write("not a directory: %s\n" % args.root)
+        return EXIT_USAGE
+    if args.every is not None and args.every < 1:
+        sys.stderr.write("--every must be 1 or more\n")
         return EXIT_USAGE
     root = os.path.abspath(args.root)
     config_error = None

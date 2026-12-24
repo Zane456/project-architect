@@ -1,18 +1,18 @@
 # The daily unattended run
 
-Read this when the user wants the folder kept tidy on a schedule, or asks what the nightly run did.
+Read this when the user wants the folder kept tidy by itself, when it is opened or at night, or asks what such a run did.
 
 ## Contents
 - What the run does
 - Pipeline
 - What it may and may not change
-- Installing and removing the schedule
+- Installing: when opened, or at night
 - config.json
 - When a run fails
 
 ## What the run does
 
-Once a day, with nobody present: put files where the rules say, repair facts in the rules that the disk has outrun, keep memory clean, record the day's decisions and status changes from the project's sessions, and leave one short report. It asks nothing during the run; open questions go to `pending.json` and the report.
+At most once a day, or less often, with nobody watching: put files where the rules say, repair facts in the rules that the disk has outrun, keep memory clean, record the day's decisions and status changes from the project's sessions, and leave one short report. It asks nothing during the run; open questions go to `pending.json` and the report.
 
 ## Pipeline
 
@@ -20,7 +20,7 @@ Once a day, with nobody present: put files where the rules say, repair facts in 
 python3 scripts/pa_daily.py --root <project> [--dry-run]
 ```
 
-1. **Lock.** One run at a time; a stale lock older than three hours is taken over.
+1. **Lock.** One run at a time; a stale lock older than three hours is taken over. With `--every N` (always set for runs started on opening) it stops here when a run called the planner in the last N days (that run may ask once more after a malformed answer); a check that found no change does not count.
 2. **Scan and fingerprint.** If the fingerprint equals the last run's and no session for this project has changed since, write `No change since last run` and stop. No model is called.
 3. **Build the planner input** by script: rule file text, findings, the file listing (names, sizes, dates), the first lines of files that findings point at, the tail of each memory file, and a digest of the day's sessions (`pa_sessions.py`: what the user typed, what the agent replied, and the project paths each session's tools read or wrote — paths only, never their content), and every action of runs the user undid, so they are not planned again. Credential-like files are never read and never included, and every excerpt passes through the redaction function (`scan-and-markers.md`). Sessions come from Claude Code, Codex, pi and Grok, without prompts a program started; Antigravity sessions are only counted, and the report says so.
 4. **Plan.** The input goes to the planner command on stdin with `assets/planner-prompt.md`. The planner has no tools and cannot touch the disk; it returns plan JSON as text.
@@ -51,23 +51,36 @@ May not, enforced by script:
 
 Anything it wanted to do and could not is listed in the report under "Noticed, not handled".
 
-## Installing and removing the schedule
+## Installing: when opened, or at night
 
-Only when the user asks for the schedule on a named project.
+Only when the user asks for it on a named project. Two ways; the user chooses, so ask and explain both unless they already said which:
+
+| | `--when open` | `--when nightly` |
+|---|---|---|
+| starts | in the background, when the folder is opened in an agent | at a fixed time |
+| computer off or folder unused | nothing is missed or spent | that night is skipped; asleep: runs on waking (launchd) |
+| works with | a session in Claude Code, Codex, Grok, pi, Antigravity | any agent, or none |
+| files may move | in the first minutes of the user's work | while nobody works |
 
 ```
-python3 scripts/pa_schedule.py install --root <project> --hour 3 [--minute 30]
+python3 scripts/pa_schedule.py install --root <project> --when open [--every <days>] [--agents claude,codex,grok,pi,agy]
+python3 scripts/pa_schedule.py install --root <project> --when nightly [--every <days>] [--hour 3] [--minute 30]
 python3 scripts/pa_schedule.py status  --root <project>
 python3 scripts/pa_schedule.py uninstall --root <project>
 ```
 
-`install` does two things and prints both:
-- a per-project scheduled job (launchd on macOS, a crontab line elsewhere) that runs `pa_daily.py`;
-- a SessionStart hook merged into the project's `.claude/settings.json` that prints at most three lines when a report is unread or questions are pending, and nothing otherwise.
+`--every 3` leaves at least three days between two runs that call the planner; without it, the interval installed before, else one. A failed run is tried again the next day. Say so when cost comes up: a run costs the same however few files changed. Installing one replaces the other, and installing again changes the interval. `uninstall` removes either and leaves the state directory. A crontab line is the user's to remove: pass that on.
 
 Before installing: run the Upgrade use once in the session so the rules carry markers, then `pa_daily.py --dry-run` and show the user the result. Install after that dry run looks right.
 
-`uninstall` removes both and leaves the state directory.
+**`--when open`** puts one session-start hook per agent into the project (default: the agents found on PATH), all calling `pa_daily.py --on-open`. The hook returns at once; the run goes on when the window is closed, and the next session shows its report. Pass on what `install` prints: each agent asks the user to allow the hook once, and Hermes needs a line the user adds. Tell the user what it does not do:
+- It fires only for a session opened in the project folder itself. Claude Code reads no hook of a parent folder, so a session in a subfolder starts nothing (Grok does look upwards, inside one git repository).
+- Codex, Antigravity and Hermes fire it with the first message, not when the window opens.
+- A file added after a run waits for the next one that is due.
+- It starts nothing after a compaction, in a fork, from a copy of the project, or for `claude -p`. A headless run of another agent may start one.
+- The planner runs with the provider settings of the session that was opened.
+
+**`--when nightly`** adds a scheduled job (launchd on macOS, a crontab line to paste elsewhere) and a SessionStart hook in `.claude/settings.json` that prints at most three lines when a report is unread or questions are pending.
 
 ## config.json
 

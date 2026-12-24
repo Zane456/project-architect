@@ -144,6 +144,8 @@ class ScheduleCase(unittest.TestCase):
         if scheduler:
             argv += ["--scheduler", scheduler]
         argv += list(extra)
+        if command == "install" and "--when" not in argv:
+            argv += ["--when", "nightly"]
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
@@ -174,7 +176,7 @@ class ScheduleCase(unittest.TestCase):
         found = []
         for group in self.settings_data().get("hooks", {}).get("SessionStart", []):
             for h in group.get("hooks", []):
-                if "--hook-summary" in h.get("command", ""):
+                if "pa_daily.py" in h.get("command", ""):
                     found.append(h)
         return found
 
@@ -676,7 +678,7 @@ class StatusTests(ScheduleCase):
         code, out = self.run_cli("status")
         self.assertEqual(code, 0, out)
         self.assertIn("Installed: yes", out)
-        self.assertIn("daily at 04:05", out)
+        self.assertIn("at 04:05", out)
         self.assertIn("Hook:    installed", out)
         self.assertIn("Last run: none yet", out)
 
@@ -751,6 +753,177 @@ class CronTests(ScheduleCase):
             sys.platform = real
 
 
+class OpenTests(ScheduleCase):
+    ALL = ("--when", "open", "--agents", "claude,codex,grok,pi,agy")
+
+    def file(self, rel):
+        return os.path.join(self.root, *rel.split("/"))
+
+    def test_the_choice_is_required(self):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = sched.main(["install", "--root", self.root, "--launch-agents-dir", self.agents])
+        self.assertEqual(code, 2)
+        self.assertIn("Ask the user", err.getvalue())
+        self.assertEqual(os.listdir(self.root), [])
+
+    def test_options_that_do_not_belong(self):
+        for extra in (("--when", "open", "--hour", "3"), ("--when", "open", "--no-hook"),
+                      ("--when", "nightly", "--agents", "pi"),
+                      ("--when", "open", "--agents", "emacs"), ("--when", "open", "--agents", ",")):
+            self.assertEqual(self.run_cli("install", *extra)[0], 2, extra)
+        self.assertEqual(os.listdir(self.root), [])
+
+    def test_interval_reaches_the_job_and_the_hooks(self):
+        self.install("--when", "nightly", "--every", "3")
+        self.assertEqual(self.job()["ProgramArguments"][-2:], ["--every", "3"])
+        self.assertIn("every 3 days", self.run_cli("status")[1])
+        self.install("--when", "nightly", "--hour", "4")
+        self.assertEqual(self.job()["ProgramArguments"][-2:], ["--every", "3"])
+        self.install(*self.ALL)
+        for rel in [".claude/settings.json"] + list(sched.pa_hooks.FILES.values()):
+            self.assertRegex(read(self.file(rel)), r'--every"?,? "?3', rel)
+        self.assertIn("every 3 days", self.run_cli("status")[1])
+        self.assertEqual(self.run_cli("install", "--when", "open", "--every", "0")[0], 2)
+
+    def test_every_agent_gets_the_same_command_and_no_job(self):
+        self.install(*self.ALL)
+        self.assertEqual(os.listdir(self.agents), [])
+        for rel in [".claude/settings.json"] + list(sched.pa_hooks.FILES.values()):
+            text = read(self.file(rel))
+            self.assertIn("--on-open", text, rel)
+            self.assertIn("My 项目", text, rel)
+        for rel in (".codex/hooks.json", ".grok/hooks/project-architect.json"):
+            h = json.loads(read(self.file(rel)))["hooks"]["SessionStart"][0]["hooks"][0]
+            words = shlex.split(h["command"])
+            self.assertEqual(words[1:5], [DAILY, "--root", self.root, "--on-open"])
+        h = json.loads(read(self.file(".agents/hooks.json")))["project-architect"]
+        self.assertTrue(h["SessionStart"][0]["command"].endswith("|| echo '{}'"))
+        self.assertEqual(self.run_cli("status")[0], 0)
+
+    def test_round_trip_leaves_the_folder_as_it_was(self):
+        put(self.settings, json.dumps({"hooks": {"SessionStart": [OTHER_START]}}, indent=2) + "\n")
+        put(self.file(".codex/hooks.json"),
+            json.dumps({"hooks": {"SessionStart": [OTHER_START]}}, indent=2) + "\n")
+        put(self.file(".agents/hooks.json"), json.dumps({"mine": {"Stop": []}}, indent=2) + "\n")
+        before = snapshot(self.root)
+        self.install(*self.ALL)
+        self.install(*self.ALL)
+        self.assertEqual(len(self.our_hooks()), 1)
+        self.uninstall()
+        after = {k: v for k, v in snapshot(self.root).items()
+                 if not k.startswith(".claude/project-architect")}
+        self.assertEqual(after, before)
+
+    def test_files_and_folders_install_made_are_gone(self):
+        self.install(*self.ALL)
+        self.uninstall()
+        self.assertEqual(os.listdir(self.root), [".claude"])
+        self.assertFalse(os.path.exists(self.settings))
+
+    def test_each_choice_replaces_the_other(self):
+        self.install()
+        self.assertTrue(os.path.exists(self.plist))
+        self.install(*self.ALL)
+        self.assertFalse(os.path.exists(self.plist))
+        self.assertEqual(len(self.our_hooks()), 1)
+        self.assertIn("--on-open", self.our_hooks()[0]["command"])
+        self.install()
+        self.assertTrue(os.path.exists(self.plist))
+        self.assertIn("--hook-summary", self.our_hooks()[0]["command"])
+        for rel in sched.pa_hooks.FILES.values():
+            self.assertFalse(os.path.exists(self.file(rel)), rel)
+        self.install(*self.ALL)
+        self.install("--no-hook")
+        self.assertFalse(os.path.exists(self.settings))
+
+    def test_a_smaller_choice_removes_the_rest(self):
+        self.install(*self.ALL)
+        self.install("--when", "open", "--agents", "pi")
+        self.assertFalse(os.path.exists(self.settings))
+        self.assertFalse(os.path.exists(self.file(".codex")))
+        self.assertTrue(os.path.exists(self.file(".pi/extensions/project-architect.ts")))
+
+    def test_an_unusable_or_foreign_file_stops_before_anything_is_written(self):
+        for rel, text in ((".codex/hooks.json", "{broken"),
+                          (".pi/extensions/project-architect.ts", "// someone else's"),
+                          (".agents/hooks.json", '{"project-architect": {"Stop": []}}')):
+            put(self.file(rel), text)
+            before = snapshot(self.root)
+            self.assertEqual(self.run_cli("install", *self.ALL)[0], 4, rel)
+            self.assertEqual(snapshot(self.root), before)
+            os.unlink(self.file(rel))
+
+    def test_a_broken_file_of_a_deselected_agent_stops_the_switch(self):
+        self.install(*self.ALL)
+        for path in (self.settings, self.file(".codex/hooks.json")):
+            good = read(path)
+            put(path, good[:-3])
+            before = snapshot(self.root)
+            self.assertEqual(self.run_cli("install", "--when", "open", "--agents", "pi")[0], 4)
+            self.assertEqual(snapshot(self.root), before)
+            put(path, good)
+
+    def test_uninstall_finds_a_hook_the_record_does_not_know(self):
+        self.install("--when", "open", "--agents", "claude")
+        p = os.path.join(self.sd, "schedule.json")
+        put(p, json.dumps(dict(json.loads(read(p)), hook=False)))
+        self.uninstall()
+        self.assertFalse(os.path.exists(self.settings) and self.our_hooks())
+
+    def test_a_file_the_user_made_after_a_switch_stays(self):
+        self.install()
+        self.install("--when", "open", "--agents", "codex")
+        self.assertFalse(os.path.exists(self.settings))
+        put(self.settings, "{}\n")
+        self.install("--when", "open", "--agents", "claude")
+        self.uninstall()
+        self.assertEqual(json.loads(read(self.settings)), {})
+
+    def test_empty_containers_one_line_and_crlf_survive(self):
+        for text in ('{"hooks": {"SessionStart": []}, "a": [1, 2]}', '{"hooks": {}}\n',
+                     '{\r\n  "a": 1,\r\n  "hooks": {}\r\n}\r\n', '{\r\n  "a": 1\r\n}'):
+            put(self.settings, text)
+            put(self.file(".codex/hooks.json"), text)
+            self.install("--when", "open", "--agents", "claude,codex")
+            self.uninstall()
+            self.assertEqual(read(self.settings), text)
+            self.assertEqual(read(self.file(".codex/hooks.json")), text)
+
+    def test_print_names_what_a_switch_removes(self):
+        self.install(*self.ALL)
+        for extra in (("--when", "nightly"), ("--when", "open", "--agents", "pi")):
+            out = self.install(*(extra + ("--print",)))
+            self.assertIn("Would remove codex hook", out)
+        self.assertIn("Would remove SessionStart hook", out)
+
+    def test_status_without_the_record(self):
+        self.install("--when", "open", "--agents", "claude,codex")
+        os.unlink(os.path.join(self.sd, "schedule.json"))
+        code, out = self.run_cli("status")
+        self.assertIn("claude, codex", out)
+        self.assertIn("run install again", out)
+        self.assertEqual(code, 1)
+
+    def test_the_crontab_line_is_named_again_at_uninstall(self):
+        self.install(scheduler="cron")
+        self.install(*self.ALL, scheduler="cron")
+        self.assertIn("crontab -e", self.uninstall(scheduler="cron"))
+
+    def test_a_link_out_of_the_project_is_refused(self):
+        os.symlink(self.home, self.file(".codex"))
+        self.assertEqual(self.run_cli("install", *self.ALL)[0], 4)
+        self.assertEqual(os.listdir(self.home), [])
+
+    def test_print_changes_nothing(self):
+        self.install(*(self.ALL + ("--print",)))
+        self.assertEqual(os.listdir(self.root), [])
+        self.install(*self.ALL)
+        before = snapshot(self.root)
+        self.uninstall("--print")
+        self.assertEqual(snapshot(self.root), before)
+
+
 # ------------------------------------------------------ never load in tests
 
 class LoadDecisionTests(ScheduleCase):
@@ -775,7 +948,7 @@ class LoadDecisionTests(ScheduleCase):
                          os.path.join(self.home, "Library", "LaunchAgents"))
 
     def test_custom_directory_without_no_load_still_loads_nothing(self):
-        argv = ["install", "--root", self.root, "--launch-agents-dir", self.agents,
+        argv = ["install", "--when", "nightly", "--root", self.root, "--launch-agents-dir", self.agents,
                 "--scheduler", "launchd"]
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(sched.main(argv), 0)
@@ -796,7 +969,7 @@ class CliTests(ScheduleCase):
 
     def test_install_status_uninstall(self):
         base = ["--root", self.root, "--launch-agents-dir", self.agents, "--no-load"]
-        proc = self.cli("install", "--hour", "1", "--minute", "2", *base)
+        proc = self.cli("install", "--when", "nightly", "--hour", "1", "--minute", "2", *base)
         self.assertEqual(proc.returncode, 0, proc.stderr.decode())
         if sys.platform == "darwin":
             self.assertTrue(os.path.isfile(self.plist))

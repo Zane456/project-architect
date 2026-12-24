@@ -103,29 +103,31 @@ project-architect/
 │   ├── standard.md           # 规则、目录、命名和记忆的标准
 │   ├── plan-format.md        # 计划文件的写法，哪些动作会被拒绝
 │   ├── scan-and-markers.md   # 规则文件里的标记，扫描会报的每种问题
-│   └── daily.md              # 每晚自动整理和它的设置
+│   └── daily.md              # 自动整理和它的设置
 ├── scripts/
 │   ├── pa_scan.py            # 找问题，不改任何东西
 │   ├── pa_apply.py           # 执行计划，每步先记日志
 │   ├── pa_undo.py            # 撤回一次整理
 │   ├── pa_refs.py            # 找出移动后会坏的代码
 │   ├── pa_report.py          # 列出最终汇报必须写到的事
-│   ├── pa_daily.py           # 每晚自动整理
-│   ├── pa_sessions.py        # 给每晚整理读取当天的 AI 对话
-│   ├── pa_schedule.py        # 安装或移除每晚的定时任务
+│   ├── pa_daily.py           # 自动整理
+│   ├── pa_sessions.py        # 给自动整理读取当天的 AI 对话
+│   ├── pa_schedule.py        # 安装或移除自动整理
+│   ├── pa_hooks.py           # 各家 AI 的“打开时整理”设置
 │   └── pa_common.py          # 其他脚本共用的代码
 ├── assets/
-│   └── planner-prompt.md     # 每晚整理用的提示词
+│   └── planner-prompt.md     # 自动整理用的提示词
 ├── tests/
 │   ├── test_agents_name.py   # 从 CLAUDE.md 改名到 AGENTS.md
 │   ├── test_apply.py         # 执行计划
 │   ├── test_borrowed.py      # 旧路径、失效命令、双链
 │   ├── test_common.py        # 共用代码、密钥遮盖
-│   ├── test_daily.py         # 每晚自动整理
+│   ├── test_daily.py         # 自动整理
+│   ├── test_on_open.py       # 打开时整理
 │   ├── test_refs.py          # 会弄坏代码的移动
 │   ├── test_report.py        # 汇报清单
 │   ├── test_scan.py          # 扫描会报的每种问题
-│   ├── test_schedule.py      # 定时任务
+│   ├── test_schedule.py      # 安装和移除自动整理
 │   ├── test_second_batch.py  # 后来的修复
 │   ├── test_sessions.py      # 读取对话
 │   └── test_undo.py          # 撤回
@@ -164,7 +166,12 @@ git clone https://github.com/Zane456/project-architect ~/.agents/skills/project-
 
 然后在 AI 里打开你的项目文件夹，说“整理这个项目文件夹”。
 
-每晚自动整理是可选的，你不开口就不会装。它会把这些内容发给你设定的模型，默认是 `claude -p`：
+自动整理是可选的，你不开口就不会装。装的时候选一种：
+
+- **打开时整理**：你在 AI 里打开这个文件夹，它就在后台整理，一天最多一次。支持 Claude Code、Codex、Grok、pi 和 Antigravity，每家要你允许一次
+- **定时整理**：夜里固定时间跑，不用打开文件夹
+
+两种都可以设成隔几天一次。文件夹和相关对话都没变化时，它不调用模型。有变化时，它会把这些内容发给你设定的模型，默认是 `claude -p`：
 
 - 规则文件和文件名
 - 文件的简短摘录

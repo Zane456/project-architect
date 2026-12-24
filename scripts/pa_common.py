@@ -34,6 +34,10 @@ import unicodedata
 from collections import namedtuple
 from pathlib import Path
 from urllib.parse import unquote
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 # ---------------------------------------------------------------- constants
 
@@ -1321,7 +1325,21 @@ def acquire_lock(root, config=None, stale_seconds=LOCK_STALE_SECONDS):
     """
     sd = str(state_dir(root, config))
     os.makedirs(sd, exist_ok=True)
-    lock = os.path.join(sd, LOCK_NAME)
+    # held while a stale lock is judged and taken over: without it, one contender
+    # could remove the fresh lock of another that was quicker
+    guard = os.open(sd, os.O_RDONLY)
+    try:
+        if fcntl is not None:
+            try:
+                fcntl.flock(guard, fcntl.LOCK_EX)
+            except OSError:
+                pass                    # a file system without flock
+        return _take_lock(os.path.join(sd, LOCK_NAME), stale_seconds)
+    finally:
+        os.close(guard)
+
+
+def _take_lock(lock, stale_seconds):
     for _ in range(3):
         try:
             os.mkdir(lock)

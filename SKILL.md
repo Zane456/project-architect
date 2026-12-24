@@ -20,7 +20,7 @@ You write a plan; scripts scan, apply, journal and undo. Never move or edit proj
 | empty folder | **New** |
 | folder that has files | **Upgrade** |
 | "just check", "don't change anything" | Upgrade steps 1–3, then report; apply nothing |
-| "every day", "on a schedule", "what did last night's run do" | **Daily** → read `references/daily.md` |
+| "every day", "when I open it", "what did last night's run do" | **Daily** → read `references/daily.md` |
 | "record this decision", "update the status" | one-action plan, step 4's commands |
 | "undo that" | `python3 <skill>/scripts/pa_undo.py --root <project> <run ids>` (all of that request: your undo line, else `.claude/project-architect/reports/`); report conflicts |
 | "what is related to X" | `python3 <skill>/scripts/pa_scan.py --root <project> --related <X>` |
@@ -60,7 +60,7 @@ A narrow request changes only what it names; report the rest.
 - Never open or quote credential-like files (scan-marked), nor put secrets in a plan, prompt or report.
 - Work in place, never on a copy.
 - Never loosen or overrule a rule or fact the user wrote to fit your plan; ask instead.
-- Install the daily schedule only when the user asks for it on a named project.
+- Install the unattended run only when the user asks for it on a named project.
 
 ## Files
 
