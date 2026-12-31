@@ -663,7 +663,8 @@ def unread_agents(root_real, since):
                     ts = parse_time(re.sub(r"(\.\d{1,6})\d*", r"\1", str(at)))
                 text = pc.nfc(unquote(str(uris)))
                 if ts is not None and ts > since and re.search(
-                        re.escape(root_real) + r"(?=[/\"'\],\s]|$)", text):
+                        re.escape(pc.posix(root_real)) + r"(?=[/\"'\],\s]|$)", text,
+                        re.I if pc.WINDOWS else 0):
                     n += 1
             if n:
                 out.append(("Antigravity", n))
@@ -797,7 +798,7 @@ def _run_digest_cmd(cmd, root, since):
     env["PA_PROJECT_ROOT"] = os.path.abspath(str(root))
     env["PA_SINCE"] = iso_utc(since)
     try:
-        proc = subprocess.run(cmd, cwd=str(root), env=env, stdin=subprocess.DEVNULL,
+        proc = subprocess.run(pc.find_program(cmd), cwd=str(root), env=env, stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               timeout=DIGEST_CMD_TIMEOUT)
     except subprocess.TimeoutExpired:

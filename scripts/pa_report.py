@@ -149,7 +149,7 @@ def build(root, config, sd, run_ids):
         lines.append("Already undone, left out: %s" % ", ".join(undone))
     live = [r for r in reversed(ids) if r not in undone]
     if live:
-        lines.append("Undo: python3 %s --root %s %s" % (
+        lines.append("Undo: " + pc.PYTHON + " %s --root %s %s" % (
             shlex.quote(pa_apply.UNDO_SCRIPT), shlex.quote(root), " ".join(live)))
     return ["%d item%s for the final message" % (n, "" if n == 1 else "s")] + lines + [""] + LAYOUT.split("\n")
 

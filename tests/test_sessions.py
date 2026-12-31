@@ -21,6 +21,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SCRIPTS = HERE.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import windows_help  # noqa: E402,F401
 sys.dont_write_bytecode = True
 
 import pa_common as pc  # noqa: E402
@@ -52,7 +54,7 @@ class Case(unittest.TestCase):
         self.sessions = os.path.join(self.tmp, "sessions")
         os.makedirs(self.sessions)
         self._env = {}
-        for name, value in (("HOME", self.home), (pc.STATE_DIR_ENV, None),
+        for name, value in (("HOME", self.home), ("USERPROFILE", self.home), (pc.STATE_DIR_ENV, None),
                             ("CLAUDE_CONFIG_DIR", None)):
             self._env[name] = os.environ.get(name)
             if value is None:
@@ -189,8 +191,8 @@ class WhereTests(Case):
         cfg["sessions_dir"] = "~/elsewhere"
         self.assertEqual(ps.sessions_dirs(self.root, cfg), [os.path.join(self.home, "elsewhere")])
         cfg["sessions_dir"] = "rel/dir"
-        self.assertEqual(ps.sessions_dirs(self.root, cfg), [os.path.join(self.root, "rel/dir")])
-        self.assertEqual(ps.sessions_dirs(self.root, cfg, "/x/y"), ["/x/y"])
+        self.assertEqual(ps.sessions_dirs(self.root, cfg), [os.path.join(self.root, "rel", "dir")])
+        self.assertEqual(ps.sessions_dirs(self.root, cfg, "/x/y"), [os.path.abspath("/x/y")])
 
     def test_missing_directory_means_no_sessions(self):
         self.assertEqual(self.digest(sessions_dir=os.path.join(self.tmp, "nope")), "")
@@ -476,7 +478,7 @@ class TouchedPathsTests(Case):
         os.makedirs(os.path.join(sub, "notes"))
         os.makedirs(os.path.join(self.root, "data", "raw"))
         os.symlink(os.path.join(self.root, "data", "raw"), os.path.join(self.root, "link"))
-        os.environ["HOME"] = self.tmp
+        os.environ["HOME"] = os.environ["USERPROFILE"] = self.tmp
         self.transcript("a.jsonl", [
             self.line("user", "working in the unit", ago=300, cwd=sub),
             # relative to the folder the session works in

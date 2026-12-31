@@ -77,10 +77,11 @@ class Disk(object):
         """None, "file", "dir", "symlink" or "other"; never follows the last
         component."""
         try:
-            mode = os.lstat(self.path(rel)).st_mode
+            st = os.lstat(self.path(rel))
         except (OSError, ValueError):
             return None
-        if stat_mod.S_ISLNK(mode):
+        mode = st.st_mode
+        if stat_mod.S_ISLNK(mode) or pc.is_junction(st):
             return "symlink"
         if stat_mod.S_ISDIR(mode):
             return "dir"
@@ -99,7 +100,7 @@ class Disk(object):
             return f.read()
 
     def readlink(self, rel):
-        return os.readlink(self.path(rel))
+        return pc.read_link(self.path(rel))
 
     def times(self, rel):
         st = os.lstat(self.path(rel))
@@ -159,12 +160,9 @@ class Disk(object):
                 f.flush()
                 os.fsync(f.fileno())
             os.chmod(tmp, stat_mod.S_IMODE(st.st_mode))
-            os.replace(tmp, target)
+            pc.replace_file(tmp, target)
         except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+            pc.drop_temp(tmp)
             raise
 
     def create_bytes(self, rel, data):

@@ -11,7 +11,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Platform: Claude Code | Codex | pi](https://img.shields.io/badge/Platform-Claude%20Code%20%7C%20Codex%20%7C%20pi-blueviolet.svg)]()
 [![Python: 3.9+](https://img.shields.io/badge/Python-3.9%2B-blue.svg)]()
-[![OS: macOS](https://img.shields.io/badge/OS-macOS-lightgrey.svg)]()
+[![OS: macOS | Windows](https://img.shields.io/badge/OS-macOS%20%7C%20Windows-lightgrey.svg)]()
 
 </div>
 
@@ -130,7 +130,9 @@ project-architect/
 │   ├── test_schedule.py      # 安装和移除自动整理
 │   ├── test_second_batch.py  # 后来的修复
 │   ├── test_sessions.py      # 读取对话
-│   └── test_undo.py          # 撤回
+│   ├── test_undo.py          # 撤回
+│   ├── test_windows.py       # 只在 Windows 上会出的问题
+│   └── windows_help.py       # 让其他测试能在 Windows 上跑
 ├── docs/
 │   ├── hero-en.png           # 英文 README 头图
 │   └── hero-zh.png           # 中文 README 头图
@@ -144,7 +146,9 @@ project-architect/
 
 ## 安装
 
-需要 Python 3.9 或更新版本。在 macOS 上测过。Linux 应该能用，还没测。不支持 Windows。
+需要 Python 3.9 或更新版本。在 macOS 和 Windows 11 上测过。Linux 应该能用，还没测。
+
+在 Windows 上，`python3` 要写成 `python`。有三处不同：不能定时整理；打开时整理需要 Git Bash，只在 Claude Code 上试过；如果移动文件要改动链接，脚本会拒绝。
 
 一条命令装好，它会问你装给哪个 AI：
 

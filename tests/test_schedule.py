@@ -25,6 +25,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SCRIPTS = HERE.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import windows_help  # noqa: E402,F401
 sys.dont_write_bytecode = True
 
 import pa_common as pc  # noqa: E402
@@ -36,6 +38,10 @@ DAILY = str(SCRIPTS / "pa_daily.py")
 
 OTHER_HOOK = {"matcher": "Write|Edit", "hooks": [{"type": "command", "command": "echo gate"}]}
 OTHER_START = {"hooks": [{"type": "command", "command": "echo hello from another tool"}]}
+
+
+# Claude Code runs hooks with Git Bash on Windows: run the tests from there
+SH = "/bin/sh" if os.name != "nt" else shutil.which("sh") or "sh"
 
 
 def put(path, text):
@@ -99,7 +105,7 @@ class ScheduleCase(unittest.TestCase):
             put(p, "#!/bin/sh\necho \"%s $*\" >> %s\nexit 0\n" % (name, shlex.quote(self.marker)))
             os.chmod(p, 0o755)
         self._env = {}
-        for name, value in (("HOME", self.home), (pc.STATE_DIR_ENV, None),
+        for name, value in (("HOME", self.home), ("USERPROFILE", self.home), (pc.STATE_DIR_ENV, None),
                             ("CLAUDE_CONFIG_DIR", None),
                             ("PATH", self.bin + os.pathsep + os.environ.get("PATH", ""))):
             self._env[name] = os.environ.get(name)
@@ -115,7 +121,7 @@ class ScheduleCase(unittest.TestCase):
             return 1, "launchctl must not run in tests"
         sched.launchctl = no_launchctl
         sched.subprocess = _NoSubprocess(self.calls)
-        self.sd = os.path.join(self.root, pc.DEFAULT_STATE_DIR)
+        self.sd = os.path.join(self.root, *pc.DEFAULT_STATE_DIR.split("/"))
         self.settings = os.path.join(self.root, ".claude", "settings.json")
         self.label = sched.project_label(self.root)
         self.plist = os.path.join(self.agents, self.label + ".plist")
@@ -469,7 +475,7 @@ class HookCommandTests(ScheduleCase):
     def run_hook(self, cwd=None):
         cmd = self.our_hooks()[0]["command"]
         env = dict(os.environ)
-        return subprocess.run(["/bin/sh", "-c", cmd], cwd=cwd or self.tmp, env=env,
+        return subprocess.run([SH, "-c", cmd], cwd=cwd or self.tmp, env=env,
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, timeout=60)
 
@@ -502,7 +508,7 @@ class HookCommandTests(ScheduleCase):
         gone = cmd.replace(DAILY, os.path.join(self.tmp, "moved", "pa_daily.py"))
         self.assertNotEqual(gone, cmd)
         for command in (gone, cmd.replace(shlex.quote(self.root), shlex.quote(self.root + "-x"))):
-            proc = subprocess.run(["/bin/sh", "-c", command], cwd=self.tmp,
+            proc = subprocess.run([SH, "-c", command], cwd=self.tmp,
                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, timeout=60)
             self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, b"", b""))
@@ -812,7 +818,7 @@ class OpenTests(ScheduleCase):
         self.assertEqual(len(self.our_hooks()), 1)
         self.uninstall()
         after = {k: v for k, v in snapshot(self.root).items()
-                 if not k.startswith(".claude/project-architect")}
+                 if not k.replace(os.sep, "/").startswith(".claude/project-architect")}
         self.assertEqual(after, before)
 
     def test_files_and_folders_install_made_are_gone(self):
@@ -967,6 +973,7 @@ class CliTests(ScheduleCase):
                               cwd=self.tmp, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, timeout=120)
 
+    @unittest.skipIf(os.name == "nt", "no nightly job on Windows")
     def test_install_status_uninstall(self):
         base = ["--root", self.root, "--launch-agents-dir", self.agents, "--no-load"]
         proc = self.cli("install", "--when", "nightly", "--hour", "1", "--minute", "2", *base)

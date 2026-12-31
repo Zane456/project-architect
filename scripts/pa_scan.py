@@ -171,7 +171,7 @@ def _iso(mtime_ns):
 
 def _clean(tok):
     """A token as written -> comparable form: no leading "./", no trailing "/"."""
-    t = tok.strip()
+    t = pc.posix(tok.strip())
     while t.startswith("./"):
         t = t[2:]
     return t.rstrip("/")
@@ -1753,7 +1753,7 @@ class _Scanner(object):
                         os.path.join(os.path.dirname(full), tok)) == os.path.realpath(agents)
                        for tok, _, kind in pc.path_tokens(text)):
                     return
-                by.append(full)
+                by.append(os.path.normpath(full))
             up = os.path.dirname(cur)
             if up == cur:
                 break
@@ -1899,7 +1899,7 @@ class _Scanner(object):
                 if _ELSEWHERE_RE.search(cmd) or "$(" in cmd or "`" in cmd:
                     continue
                 try:
-                    words = shlex.split(cmd, comments=True)
+                    words = shlex.split(pc.command_line(cmd), comments=True)
                 except ValueError:
                     continue
                 for word in words:
@@ -2413,7 +2413,7 @@ def _links_under_parent(root_real, warnings):
             if budget[0] < 0:
                 return
             try:
-                if e.is_symlink():
+                if e.is_symlink() or (pc.WINDOWS and pc.is_junction(e.stat(follow_symlinks=False))):
                     rel = _rel_inside(root_real, os.path.realpath(e.path))
                     if rel is not None:
                         out.append({"from": e.path, "to": rel})
@@ -2450,10 +2450,19 @@ def _project_paths(text, roots):
     """Relpaths ("." = the project itself) that ``text`` refers to through an
     absolute path below one of ``roots``."""
     found = []
+    hay = text
+    if pc.WINDOWS:
+        text = re.sub(r"\\+", "/", text)
+        roots = [pc.posix(r) for r in roots]
+        for r in roots:                 # /d/folder, as Git Bash writes D:\folder
+            if r[1:2] == ":":
+                text = re.sub(r"(?<![\w:/])" + re.escape("/" + r[0] + r[2:]),
+                              lambda m, r=r: r, text, flags=re.I)
+        hay = text.lower() if len(text.lower()) == len(text) else text
     for base in roots:
         start = 0
         while True:
-            i = text.find(base, start)
+            i = hay.find(base.lower() if pc.WINDOWS else base, start)
             if i == -1:
                 break
             j = i + len(base)
@@ -2471,7 +2480,7 @@ def _project_paths(text, roots):
                 cand = tail[:cut].rstrip(" ,;:)]}").strip("/")
                 if not cand:
                     continue
-                full = os.path.normpath(os.path.join(base, cand))
+                full = pc.posix(os.path.normpath(os.path.join(base, cand)))
                 if full.startswith(base.rstrip("/") + "/") and os.path.lexists(full):
                     rel = full[len(base.rstrip("/")) + 1:].replace(os.sep, "/")
                     break
@@ -2505,7 +2514,8 @@ def _external_refs(root, globs, warnings):
                 continue
             if _rel_inside(root_real, os.path.realpath(path)) is not None:
                 continue                       # a file of the project itself
-            if not os.path.isfile(path) or pc.is_credential(path.lstrip("/"), ""):
+            if not os.path.isfile(path) or pc.is_credential(
+                    pc.posix(os.path.splitdrive(path)[1]).lstrip("/"), ""):
                 continue
             try:
                 if os.path.getsize(path) > EXTERNAL_FILE_MAX_BYTES:
@@ -2572,7 +2582,8 @@ def _item_rel(root, path):
     disk. Raises ValueError when it lies outside the project (a link may not
     lead out of it), is missing, or is the project folder itself."""
     raw = str(path)
-    full = (raw if os.path.isabs(raw) else os.path.join(root, raw)).rstrip("/") or os.sep
+    full = (raw if os.path.isabs(raw) else os.path.join(root, raw)).rstrip(
+        "/\\" if pc.WINDOWS else "/") or os.sep
     if not pc.inside_root(root, full):
         raise ValueError("is not inside the project, or is a link leading out of it: %s" % raw)
     if not os.path.lexists(full):
@@ -2608,7 +2619,7 @@ class _Relations(object):
         self.sc = _Scanner(root, config, list(rule_files or ()))
         for rule in self.sc.rules:
             self.sc._collect(rule)  # the pa:units and pa:memory tables
-        self.prefixes = sorted(set(p.rstrip("/") + "/" for p in (root, os.path.realpath(root))))
+        self.prefixes = pc.root_prefixes(root)
         self.edges = []
         self.fenced = []
         self.twins = {}
@@ -2729,12 +2740,14 @@ class _Relations(object):
                 tok = unquote(raw, errors="strict")
             except (UnicodeDecodeError, ValueError):
                 return None
+        if pc.WINDOWS:
+            tok = re.sub(r"\\+", "/", tok)
         if (not tok or len(tok) > 400 or "\0" in tok or "\\" in tok or "://" in tok
                 or tok[0] == "~"):
             return None
-        if tok.startswith("/"):
+        if pc.is_absolute(tok):
             for pre in self.prefixes:
-                if tok.startswith(pre):
+                if pc.has_prefix(tok, pre):
                     return self._existing(pc.norm_rel(tok[len(pre):]))
             return None
         core = tok.rstrip("/")

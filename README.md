@@ -11,7 +11,7 @@ English | [简体中文](README.zh-CN.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Platform: Claude Code | Codex | pi](https://img.shields.io/badge/Platform-Claude%20Code%20%7C%20Codex%20%7C%20pi-blueviolet.svg)]()
 [![Python: 3.9+](https://img.shields.io/badge/Python-3.9%2B-blue.svg)]()
-[![OS: macOS](https://img.shields.io/badge/OS-macOS-lightgrey.svg)]()
+[![OS: macOS | Windows](https://img.shields.io/badge/OS-macOS%20%7C%20Windows-lightgrey.svg)]()
 
 </div>
 
@@ -128,7 +128,9 @@ project-architect/
 │   ├── test_schedule.py      # installing and removing
 │   ├── test_second_batch.py  # later fixes
 │   ├── test_sessions.py      # reading conversations
-│   └── test_undo.py          # taking runs back
+│   ├── test_undo.py          # taking runs back
+│   ├── test_windows.py       # what only goes wrong on Windows
+│   └── windows_help.py       # lets the other tests run on Windows
 ├── docs/
 │   ├── hero-en.png           # banner for the English README
 │   └── hero-zh.png           # banner for the Chinese README
@@ -142,7 +144,9 @@ project-architect/
 
 ## Install
 
-Needs Python 3.9 or newer. Tested on macOS. Linux should work but has not been tested. Windows is not supported.
+Needs Python 3.9 or newer. Tested on macOS and Windows 11. Linux should work but has not been tested.
+
+On Windows, write `python` for `python3`. Three things differ there: tidying at a fixed time is not available, tidying when opened needs Git Bash and has been tried with Claude Code only, and a move that would have to change a link is refused.
 
 With one command. It asks which agents to install for:
 

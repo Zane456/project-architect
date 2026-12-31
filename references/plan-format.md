@@ -29,7 +29,7 @@ Markers, finding types, credential-like file names and redaction are in `scan-an
 | `pending.json` | open questions, never re-asked once listed. When the user has answered one and its plan is applied, set `"answered": "<the answer, with the date>"` on it, directly in the file; until then it counts as open |
 | `moves.tsv` | every move ever made, old path and new; never pruned. `pa_scan.py --related <old path>` reads it |
 | `trash/<run>/` | discarded items, kept until the run is pruned |
-| `lock/` | atomic run lock |
+| `lock/` | atomic run lock (on Windows also `lock-guard`, an empty file) |
 
 Run id = `YYYYMMDD-HHMMSS`, always greater than every run id already used in this state directory. The state directory is never scanned, moved or edited by a plan; `config.json` and `pending.json` are edited directly, and the report says so.
 

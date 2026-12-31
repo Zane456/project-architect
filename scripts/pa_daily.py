@@ -161,13 +161,17 @@ def split_cmd(option, env_name, script):
     the sibling script run with this interpreter."""
     raw = option or os.environ.get(env_name)
     if raw:
-        return shlex.split(raw)
+        return pc.split_command(raw)
     return [sys.executable or "python3", os.path.join(SCRIPTS, script)]
 
 
 def _kill(proc, group):
     try:
-        if group:
+        if group and pc.WINDOWS:
+            subprocess.run([os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe"), "/T", "/F", "/PID", str(proc.pid)], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           creationflags=pc.NO_WINDOW)
+        elif group:
             os.killpg(proc.pid, signal.SIGKILL)
         else:
             proc.kill()
@@ -189,9 +193,10 @@ def run_process(cmd, stdin_text=None, timeout=None, cwd=None, env=None, group=Fa
     """
     try:
         proc = subprocess.Popen(
-            cmd, cwd=cwd, env=env,
+            pc.find_program(cmd), cwd=cwd, env=env,
             stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=group)
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=group,
+            creationflags=pc.NO_WINDOW)
     except (OSError, ValueError) as e:
         raise CommandMissing(str(e))
     data = stdin_text.encode("utf-8") if stdin_text is not None else None
@@ -206,18 +211,7 @@ def run_process(cmd, stdin_text=None, timeout=None, cwd=None, env=None, group=Fa
     return proc.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
 
 
-def _rm_tree(path):
-    """Remove a file, a link or a whole directory. Links are never followed."""
-    if os.path.islink(path) or not os.path.isdir(path):
-        os.unlink(path)
-        return
-    try:
-        os.chmod(path, 0o700)
-    except OSError:
-        pass
-    for name in os.listdir(path):
-        _rm_tree(os.path.join(path, name))
-    os.rmdir(path)
+_rm_tree = pc.rm_tree
 
 
 # ----------------------------------------------------------- plan validation
@@ -1143,7 +1137,7 @@ class Run(object):
         self.pruned = []
         self.pruned_by_apply = []   # runs that vanished while pa_apply ran
         self.tmp = None
-        self.planner_cmd = shlex.split(args.planner_cmd) if args.planner_cmd \
+        self.planner_cmd = pc.split_command(args.planner_cmd) if args.planner_cmd \
             else list(config["planner_cmd"])
         self.scan_cmd = split_cmd(args.scan_cmd, "PA_SCAN_CMD", "pa_scan.py")
         self.apply_cmd = split_cmd(args.apply_cmd, "PA_APPLY_CMD", "pa_apply.py")
@@ -1358,7 +1352,7 @@ class Run(object):
         return code == 0
 
     def undo_line(self, run_id):
-        return "Undo: python3 %s --root %s %s" % (
+        return "Undo: " + pc.PYTHON + " %s --root %s %s" % (
             shlex.quote(os.path.join(SCRIPTS, "pa_undo.py")), shlex.quote(self.root), run_id)
 
     def write_report(self, run_id, lines, last_line=None, keep_copy=True):
@@ -1868,7 +1862,8 @@ def start_background(root, config, every=1):
         subprocess.Popen([sys.executable or "python3", os.path.abspath(__file__),
                           "--root", root, "--every", str(every)],
                          stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                         cwd=root, env=env, start_new_session=True)
+                         cwd=root, env=env, start_new_session=True,
+                         creationflags=pc.NO_WINDOW)
 
 
 def show(lines, agent):
@@ -2036,7 +2031,7 @@ def main(argv=None):
         sys.stderr.write("another run holds the lock in %s\n" % pc.state_dir(root, config))
         return EXIT_LOCKED
     previous = {}
-    for sig in (signal.SIGTERM, signal.SIGHUP):
+    for sig in [getattr(signal, n) for n in ("SIGTERM", "SIGHUP") if hasattr(signal, n)]:
         try:
             previous[sig] = signal.signal(sig, run.on_signal)
         except (ValueError, OSError):
