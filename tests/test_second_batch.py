@@ -115,8 +115,10 @@ class InUseTests(ApplyCase):
     def test_names_other_systems_refuse(self):
         self.w("a.md", "x")
         self.refused([{"op": "mkdir", "path": "what?"}], "the new name")
-        for bad in ("b: c?.md", "b.", "b" * 260 + ".md"):
+        for bad in ("b c?.md", "b.", "b" * 260 + ".md"):
             self.refused([move("a.md", bad)], "the new name")
+        if os.name == "nt":
+            return                      # no such name can exist there
         self.w("odd: d/x.md", "x")
         self.ok([move("odd: d", "docs/odd: d")])          # a name it already has may stay
 
@@ -213,7 +215,7 @@ class OtherAgentSessionTests(unittest.TestCase):
     def setUp(self):
         self.home = os.path.realpath(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.home, True)
-        env = mock.patch.dict(os.environ, HOME=self.home)
+        env = mock.patch.dict(os.environ, HOME=self.home, USERPROFILE=self.home)
         env.start()
         self.addCleanup(env.stop)
         for k in ("CODEX_HOME", "PI_CODING_AGENT_DIR", "GROK_HOME", "CLAUDE_CONFIG_DIR"):
@@ -265,6 +267,7 @@ class OtherAgentSessionTests(unittest.TestCase):
             self.assertNotIn(no, text)
         self.assertEqual(ps.digest(self.root, self.now + 60, dict(pc.DEFAULT_CONFIG))[0], "")
 
+    @unittest.skipIf(os.name == "nt", "chmod 0 does not lock a file on Windows")
     def test_one_unreadable_file_costs_only_itself_and_is_told(self):
         self.codex("good", self.root, {"type": "user_message", "message": "kept"})
         self.codex("bad", self.root, {"type": "user_message", "message": "lost"})
@@ -287,7 +290,8 @@ class OtherAgentSessionTests(unittest.TestCase):
         os.makedirs(os.path.dirname(db))
         con = sqlite3.connect(db)
         con.execute("CREATE TABLE conversation_summaries (workspace_uris text, last_modified_time datetime)")
-        for uri in ("file://" + self.root, "file://%s-other" % self.root, "file://" + self.root + "/sub"):
+        root = self.root if os.name != "nt" else "/" + self.root.replace("\\", "/")
+        for uri in ("file://" + root, "file://%s-other" % root, "file://" + root + "/sub"):
             con.execute("INSERT INTO conversation_summaries VALUES (?, ?)",
                         ('["%s"]' % uri, time.strftime("%Y-%m-%d %H:%M:%S.123456789+00:00", time.gmtime(self.now))))
         con.commit()

@@ -908,6 +908,7 @@ class Mover(object):
         self.src_cf = [p.casefold() for p in self.src_parts]
         self.depth = len(self.src_parts)
         self.blind = eng.case_blind(src)
+        self.any_case = pc.WINDOWS and self.blind
         self.base = src.rsplit("/", 1)[-1]
         self.top = set(_fold(n) for n in self.world.listdir(""))
         self._seen = {}
@@ -949,11 +950,26 @@ class Mover(object):
             self._seen[rel] = hit
         return hit
 
+    def has(self, text, words):
+        """One of ``words`` is in ``text`` (both str, or both bytes); in any
+        letter case on Windows."""
+        if self.any_case:
+            text, words = text.lower(), [w.lower() for w in words]
+        return any(w in text for w in words)
+
     # --- one token
 
     def resolve(self, raw, kind, angle, d_old, d_new):
         """None when ``raw`` names nothing in the project; else the text it
         must read after the move (``raw`` itself when nothing changes)."""
+        if pc.WINDOWS and "\\" in raw:
+            plain = re.sub(r"\\+", "/", raw)
+            new = self.resolve(plain, kind, angle, d_old, d_new)
+            if new is None or new == plain:
+                return new and raw
+            if "/" in raw:
+                return new
+            return new.replace("/", "\\\\" if "\\\\" in raw else "\\")
         tok, encoded = raw, False
         if kind == "link" and "%" in tok:
             try:
@@ -964,12 +980,12 @@ class Mover(object):
         if (not tok or len(tok) > 400 or "\0" in tok or "\\" in tok or "://" in tok
                 or tok[0] == "~"):
             return None
-        if tok.startswith("/"):
+        if pc.is_absolute(tok):
             for pre in self.eng.root_prefixes:
-                if tok.startswith(pre):
+                if pc.has_prefix(tok, pre):
                     rel = pc.norm_rel(tok[len(pre):])
                     if rel and self.tail(rel) is not None and self.exists(rel):
-                        new = pre + self.map(rel) + ("/" if tok.endswith("/") else "")
+                        new = tok[:len(pre)] + self.map(rel) + ("/" if tok.endswith("/") else "")
                         return self.styled(new, raw, kind, angle, encoded)
                     if rel and self.exists(rel):
                         return raw
@@ -993,6 +1009,9 @@ class Mover(object):
                                    and comps[0] in BARE_NAMES))
         if bare_slashless and kind not in ("code", "quote"):
             return None
+        if bare_slashless and self.any_case and pc.nfc(comps[0]) != pc.nfc(self.base) and (
+                _fold(comps[0]) == _fold(self.base)):
+            return None                 # `API` is a word, not the folder api/
         bases = [d_old]
         if kind == "latex":
             d = d_old
@@ -1083,11 +1102,12 @@ class Mover(object):
                         fence = None
             if not line:
                 continue
-            named = any(n in line for n in needles)
+            named = self.has(line, needles)
             if not named and "%" in line and _PCT_HEX_RE.search(line):
                 unq = unquote(line, errors="replace")
-                named = any(n in unq for n in names)
-            if not named and not (whole and ("/" in line or "." in line or "%" in line)):
+                named = self.has(unq, names)
+            if not named and not (whole and ("/" in line or "." in line or "%" in line
+                                             or pc.WINDOWS and "\\" in line)):
                 continue
             taken, tried = bytearray(len(line)), set()      # taken: characters already matched
             if is_md and line_no in tree_lines:
@@ -1232,8 +1252,10 @@ class Mover(object):
         shell = (os.path.splitext(rel)[1].lower() in (".sh", ".bash", ".zsh", ".fish", ".json", ".mk")
                  or "." not in rel.rsplit("/", 1)[-1] or "hooks/" in rel)
         for i, line in enumerate(re.split(r"\r\n|\r|\n", text), 1):
-            if re.match(r"\s*(?:#(?!!)|//|\*|;)", line):
+            if re.match(r"\s*(?:#(?!!)|//|\*|;)", line) or (
+                    pc.WINDOWS and re.match(r"\s*(?:@?rem\s|::)", line, re.I)):
                 continue
+            line = pc.command_line(line)
             for m in self._cmd_re.finditer(line):
                 g = m.groupdict()
                 lead, rest = g.get("lead") or g.get("lead2") or "", g.get("rest")
@@ -1242,7 +1264,8 @@ class Mover(object):
                     own = pc.join_rel(parent_of(rel), lead + self.src)
                     if own != self.src and (lead.startswith("..") or (own and self.world.kind(own) is not None)):
                         continue
-                if rest and not lead and not shell and self.world.kind(
+                if rest and not lead and (not shell or self.any_case and not any(
+                        n in m.group(0) for n in self.names)) and self.world.kind(
                         join(self.src, rest.rstrip("/.,"))) is None:
                     continue        # "see the docs/notes": words, not a path
                 return i
@@ -1283,10 +1306,10 @@ class Mover(object):
         if is_doc(rel) or len(raw) > OWN_LINKS_MAX_BYTES:
             return
         ext = os.path.splitext(rel)[1].lower()
-        imports = ext in pa_refs.PY_EXTS + pa_refs.JS_EXTS and (moving or any(
-            os.path.splitext(n)[0].encode("utf-8") in raw for n in self.names)
+        imports = ext in pa_refs.PY_EXTS + pa_refs.JS_EXTS and (moving or self.has(
+            raw, [os.path.splitext(n)[0].encode("utf-8") for n in self.names])
             or self.base.startswith(("index.", "__init__.")))
-        latex = ext in LATEX_FILES and any(s.encode("utf-8") in raw for s in self.stems)
+        latex = ext in LATEX_FILES and self.has(raw, [s.encode("utf-8") for s in self.stems])
         if not (moving or named or imports or latex):
             return
         text = decode_text(raw)[0]
@@ -1342,10 +1365,10 @@ class Mover(object):
                     raise Refuse("%s:%d links to it as [[%s]], which a plan does not rewrite; rename "
                                  "it in the app that keeps those links, or keep its name" % (
                                      rel, line, os.path.splitext(self.base)[0]))
-            named = any(n in raw for n in needles_b)
+            named = self.has(raw, needles_b)
             if not named and b"%" in raw and _PCT_HEX_B_RE.search(raw):
                 unq_b = unquote_to_bytes(raw)
-                named = any(n in unq_b for n in names_b)
+                named = self.has(unq_b, names_b)
             whole = moving and len(raw) <= OWN_LINKS_MAX_BYTES
             self.check_code(rel, raw, moving, named)
             if moving and not whole:
@@ -1404,6 +1427,9 @@ class Mover(object):
             new = self.relink(link, link_new, text)
             if new is None or new == text:
                 continue
+            if pc.WINDOWS:
+                raise Refuse("the link %s points at it, and links are not changed on Windows; "
+                             "leave it where it is, or remake the link yourself" % link)
             if in_repo:
                 raise Refuse("the symlink %s inside a nested repository points at it" % link)
             if link_new == link:
@@ -1417,10 +1443,11 @@ class Mover(object):
     def relink(self, link, link_new, text):
         if not text:
             return None
-        if text.startswith("/"):
-            norm = "/" + "/".join(p for p in text.split("/") if p not in ("", "."))
+        if pc.is_absolute(text):
+            norm = ("/" if text.startswith("/") else "") + "/".join(
+                p for p in text.split("/") if p not in ("", "."))
             for pre in self.eng.root_prefixes:
-                if (norm + "/").startswith(pre):
+                if pc.has_prefix(norm + "/", pre):
                     rel = norm[len(pre):]
                     if rel and ".." not in rel.split("/") and self.tail(rel) is not None:
                         return pre + self.map(rel)
@@ -1484,8 +1511,7 @@ class Engine(object):
         self.jpath = pa_undo.journal_file(sd, run_id)
         self.findings = dict((f.get("id"), f) for f in scan.get("findings", [])
                              if isinstance(f, dict) and isinstance(f.get("id"), str))
-        self.root_prefixes = sorted(set(p.rstrip("/") + "/"
-                                        for p in (root, os.path.realpath(root))))
+        self.root_prefixes = pc.root_prefixes(root)
         self.inbound = [(str(i.get("from")), self.inbound_rel(i.get("to")))
                         for i in scan.get("inbound", []) if isinstance(i, dict)]
         self.now = time.time()
@@ -1576,6 +1602,10 @@ class Engine(object):
                     if _fold(n) == want:
                         part = n
                         break
+                else:
+                    if pc.WINDOWS:      # "a.md." and "LONGNA~1.MD" open a file, and no red line names them
+                        raise Refuse("`%s` is another way Windows spells a file or folder here; "
+                                     "use the name the folder lists" % part)
             out.append(part)
         return "/".join(out)
 
@@ -1615,9 +1645,9 @@ class Engine(object):
                 return rel
             text = self.world.readlink(rel)
             nxt = None
-            if text.startswith("/"):
+            if pc.is_absolute(text):
                 for pre in self.root_prefixes:
-                    if text.startswith(pre):
+                    if pc.has_prefix(text, pre):
                         nxt = pc.norm_rel(text[len(pre):])
             else:
                 nxt = pc.join_rel(parent_of(rel), text)
@@ -1830,9 +1860,10 @@ class Engine(object):
         """Relpath of the target of a reference from outside, or None."""
         if not isinstance(to, str) or not to:
             return None
-        if to.startswith("/"):
+        to = pc.posix(to)
+        if pc.is_absolute(to):
             for pre in self.root_prefixes:
-                if to.startswith(pre):
+                if pc.has_prefix(to, pre):
                     return pc.norm_rel(to[len(pre):])
             return None
         return pc.norm_rel(to)
@@ -1856,7 +1887,8 @@ class Engine(object):
         return False
 
     def inbound_to(self, rel):
-        return sorted(set(frm for frm, to in self.inbound if to and under(to, rel)))
+        same = _fold if pc.WINDOWS else (lambda x: x)
+        return sorted(set(frm for frm, to in self.inbound if to and under(same(to), same(rel))))
 
     def make_dirs(self, rel):
         made, cur = [], ""
@@ -2284,9 +2316,10 @@ class Engine(object):
             cand = pc.join_rel(base, stripped)
             if cand and _norm_ref(cand) == f_path:
                 return True
-        if raw_tok.startswith("/"):
+        raw_tok = pc.posix(raw_tok)
+        if pc.is_absolute(raw_tok):
             for pre in self.root_prefixes:
-                if raw_tok.startswith(pre):
+                if pc.has_prefix(raw_tok, pre):
                     r = pc.norm_rel(raw_tok[len(pre):])
                     if r and _norm_ref(r) == f_path:
                         return True
@@ -2450,9 +2483,9 @@ class Engine(object):
                 return False
             if any(c in tok for c in ("*", "?", "[", "]", "{", "}", "<", ">", "$", ";", "&")):
                 return False
-            if tok.startswith("/"):
+            if pc.is_absolute(tok):
                 for pre in self.root_prefixes:
-                    if tok.startswith(pre):
+                    if pc.has_prefix(tok, pre):
                         cand = pc.norm_rel(tok[len(pre):])
                         return bool(cand) and self._path_exists_or_planned(
                             cand, planned_paths, planned_moves)
@@ -3015,7 +3048,7 @@ def scan_command(option=None):
     pa_scan.py next to this file."""
     raw = option or os.environ.get(SCAN_CMD_ENV)
     if raw:
-        return shlex.split(raw)
+        return pc.split_command(raw)
     return [sys.executable or "python3", SCAN_SCRIPT]
 
 
@@ -3026,7 +3059,7 @@ def run_scan(root, cmd=None):
     if cmd[-1] == SCAN_SCRIPT and not os.path.isfile(SCAN_SCRIPT):
         raise ScanError("pa_scan.py is missing next to pa_apply.py")
     try:
-        proc = subprocess.run(cmd + ["--root", root], stdin=subprocess.DEVNULL,
+        proc = subprocess.run(pc.find_program(cmd) + ["--root", root], stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               timeout=SCAN_TIMEOUT)
     except subprocess.TimeoutExpired:
@@ -3055,7 +3088,7 @@ def check_scan(scan, root):
 
 
 def _norm_ref(p):
-    p = p or ""
+    p = pc.posix(p or "")
     while p.startswith("./"):
         p = p[2:]
     return pc.nfc(p.rstrip("/"))
@@ -3143,9 +3176,9 @@ def _world_real_file(world, root_prefixes, rel):
         except OSError:
             return None
         nxt = None
-        if text.startswith("/"):
+        if pc.is_absolute(text):
             for pre in root_prefixes:
-                if text.startswith(pre):
+                if pc.has_prefix(text, pre):
                     nxt = pc.norm_rel(text[len(pre):])
                     break
         else:
@@ -3449,8 +3482,7 @@ def _dry_dead_pointers(root, world, config, extra_rule_files):
     """Run pa_scan's dead-pointer check against ``world`` (Disk or Shadow)."""
     import pa_scan
     st_rel = pc.state_rel(root, config)
-    root_prefixes = sorted(set(p.rstrip("/") + "/"
-                               for p in (root, os.path.realpath(root))))
+    root_prefixes = pc.root_prefixes(root)
     disk = _ShadowDisk(world, st_rel)
     rule_pairs = _world_rule_files(world, root_prefixes, config, extra_rule_files)
     scanner = object.__new__(pa_scan._Scanner)
@@ -3566,7 +3598,9 @@ def prune(sd, keep, protect):
                     continue
                 path = os.path.join(d, name)
                 try:
-                    if os.path.isdir(path) and not os.path.islink(path):
+                    if pc.WINDOWS:
+                        pc.rm_tree(path)
+                    elif os.path.isdir(path) and not os.path.islink(path):
                         shutil.rmtree(path)
                     else:
                         os.unlink(path)
@@ -3739,7 +3773,7 @@ def build_report(ctx):
 
 
 def undo_command(root, run_id):
-    return "python3 %s --root %s %s" % (shlex.quote(UNDO_SCRIPT), shlex.quote(root), run_id)
+    return pc.PYTHON + " %s --root %s %s" % (shlex.quote(UNDO_SCRIPT), shlex.quote(root), run_id)
 
 
 def write_report(sd, run_id, lines):

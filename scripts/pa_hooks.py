@@ -61,8 +61,10 @@ export default function (pi: any) {
 
 
 def installed_agents():
-    """The agents found on PATH; Claude Code when none is."""
-    return [a for a in AGENTS if shutil.which(a)] or ["claude"]
+    """The agents found on PATH; Claude Code when none is. On Windows only
+    Claude Code: the others are untried there, and have to be named."""
+    known = ("claude",) if pc.WINDOWS else AGENTS
+    return [a for a in known if shutil.which(a)] or ["claude"]
 
 
 def is_ours(text):

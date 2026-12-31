@@ -58,6 +58,7 @@ Only when the user asks for it on a named project. Two ways; the user chooses, s
 | | `--when open` | `--when nightly` |
 |---|---|---|
 | starts | in the background, when the folder is opened in an agent | at a fixed time |
+| on Windows | Claude Code, with Git Bash installed; the other agents are untried there | not available |
 | computer off or folder unused | nothing is missed or spent | that night is skipped; asleep: runs on waking (launchd) |
 | works with | a session in Claude Code, Codex, Grok, pi, Antigravity | any agent, or none |
 | files may move | in the first minutes of the user's work | while nobody works |

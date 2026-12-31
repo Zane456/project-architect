@@ -38,6 +38,158 @@ try:
     import fcntl
 except ImportError:
     fcntl = None
+    import msvcrt
+
+# ------------------------------------------------------------------ windows
+
+WINDOWS = os.name == "nt"
+PYTHON = "python" if WINDOWS else "python3"      # in the commands shown to the user
+NO_WINDOW = 0x08000000 if WINDOWS else 0         # CREATE_NO_WINDOW: no console pops up
+
+if WINDOWS:                             # else file names come out in the console's code page
+    for _stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            _stream.reconfigure(encoding="utf-8")
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(newline="\n")
+
+
+def posix(text):
+    """``text`` with "/" for every backslash on Windows; unchanged elsewhere."""
+    return text.replace("\\", "/") if WINDOWS else text
+
+
+def is_absolute(text):
+    return text.startswith("/") or (WINDOWS and re.match(r"[A-Za-z]:/", text) is not None)
+
+
+def root_prefixes(root):
+    """What an absolute path into the project begins with, each ending in "/".
+    On Windows also the ``/d/folder/`` form of Git Bash."""
+    out = set(posix(p).rstrip("/") + "/" for p in (str(root), os.path.realpath(str(root))))
+    if WINDOWS:
+        out.update(["/" + p[0].lower() + p[2:] for p in out if p[1:2] == ":"])
+    return sorted(out)
+
+
+def has_prefix(text, pre):
+    """``text`` begins with ``pre``; Windows ignores case."""
+    return text.startswith(pre) or (WINDOWS and text[:len(pre)].casefold() == pre.casefold())
+
+
+def is_junction(st):
+    """A directory junction: Windows' link that needs no privilege. Treated as a symlink."""
+    return getattr(st, "st_reparse_tag", 0) == 0xA0000003
+
+
+def read_link(path):
+    text = os.readlink(path)
+    if WINDOWS:
+        text = posix(text[4:] if text.startswith("\\\\?\\") else text)
+    return text
+
+
+_WIN_ENV_RE = re.compile(r"(?:%(?=\w+%)|!(?=\w+![\\/\"'])|\$\{env:(?=\w+\})|\$env:(?=\w))"
+                         r"(?!(?:TEMP|TMP|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|PROGRAMFILES|PROGRAMDATA|PROGRAMW6432|"
+                         r"COMMONPROGRAMFILES|ALLUSERSPROFILE|PUBLIC|HOMEPATH|SYSTEMROOT|SYSTEMDRIVE|WINDIR)\b)"
+                         r"([A-Za-z_]\w*)[%!}]?", re.I)
+_WIN_HERE_RE = re.compile(r"(?:%~dp0|\$PSScriptRoot\b|\$\{PSScriptRoot\})[\\/]*(\.\.(?=[\\/]))?", re.I)
+
+
+def command_line(line):
+    """A line of a script or a hook, with Windows spellings turned into the ones
+    the checks know: ``%~dp0x`` -> ``./x``; ``%ROOT%``, ``!ROOT!`` and ``$env:ROOT`` ->
+    ``$ROOT``; ``a\\b`` -> ``a/b``. A backslash before a quote stays: it escapes it.
+    Unchanged elsewhere."""
+    if not WINDOWS:
+        return line
+    line = _WIN_HERE_RE.sub(lambda m: m.group(1) or "./", line)
+    # %DIR%tools\x: a folder kept in a variable often ends in a backslash already
+    line = _WIN_ENV_RE.sub(lambda m: "$" + m.group(1) + (
+        "/" if m.string[m.end():m.end() + 1].isalnum() else ""), line)
+    return re.sub(r"\\+(?![\"'])", "/", line)
+
+
+def split_command(raw):
+    """``shlex.split``, except that a backslash is an ordinary character on Windows."""
+    if not WINDOWS:
+        return shlex.split(raw)
+    lex = shlex.shlex(raw, posix=True, punctuation_chars=False)
+    lex.whitespace_split, lex.commenters, lex.escape = True, "", ""
+    return list(lex)
+
+
+def find_program(cmd):
+    """``cmd`` with the full path of its program. Windows would look in the current
+    folder first, so a ``claude.cmd`` lying in the project would run; here only PATH
+    counts. Raises FileNotFoundError. Unchanged elsewhere."""
+    if not WINDOWS or os.path.dirname(cmd[0]):
+        return list(cmd)
+    exts = [e for e in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if e]
+    if os.path.splitext(cmd[0])[1].lower() in [e.lower() for e in exts]:
+        exts = [""]
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        folder = folder.strip('"')
+        for ext in exts if os.path.isabs(folder) else ():
+            full = os.path.join(folder, cmd[0] + ext)
+            if os.path.isfile(full):
+                return [full] + list(cmd[1:])
+    raise FileNotFoundError(2, "not found in PATH", cmd[0])
+
+
+def replace_file(tmp, target):
+    """``os.replace``; on Windows also over a read-only file, as it works elsewhere,
+    and with some patience for a program that is just reading the target."""
+    mode = None
+    if WINDOWS and os.path.isfile(target) and not os.stat(target).st_mode & stat_mod.S_IWRITE:
+        mode = os.stat(target).st_mode
+        os.chmod(target, 0o600)
+    try:
+        for tries_left in range(10 if WINDOWS else 0, -1, -1):
+            try:
+                return os.replace(tmp, target)
+            except PermissionError:
+                if not tries_left:
+                    raise
+                time.sleep(0.05)
+    except BaseException:
+        if mode is not None:
+            os.chmod(target, mode)
+        raise
+
+
+def drop_temp(tmp):
+    """Remove a temporary file of ours, if it is there."""
+    try:
+        if WINDOWS:
+            os.chmod(tmp, 0o600)
+        os.unlink(tmp)
+    except OSError:
+        pass
+
+
+def rm_tree(path):
+    """Remove a file, a link or a whole directory. Links are never followed."""
+    if WINDOWS and is_junction(os.lstat(path)):
+        os.rmdir(path)                  # the junction, not what it leads to
+        return
+    if os.path.islink(path) or not os.path.isdir(path):
+        try:
+            os.unlink(path)
+        except PermissionError:
+            if not WINDOWS:
+                raise
+            os.chmod(path, 0o600)       # Windows does not delete a read-only file
+            os.unlink(path)
+        return
+    try:
+        os.chmod(path, 0o700)
+    except OSError:
+        pass
+    for name in os.listdir(path):
+        rm_tree(os.path.join(path, name))
+    os.rmdir(path)
+
 
 # ---------------------------------------------------------------- constants
 
@@ -157,6 +309,9 @@ def norm_rel(path):
     """
     if not isinstance(path, str) or not path or "\0" in path:
         return None
+    path = posix(path)
+    if WINDOWS and ":" in path:         # a drive, or a second stream of a file
+        return None
     if path.startswith("/") or path.startswith("~") or re.match(r"^[A-Za-z]:[\\/]", path):
         return None
     parts = [p for p in path.split("/") if p not in ("", ".")]
@@ -174,6 +329,9 @@ def join_rel(base_dir, token):
     root or is the root itself.
     """
     if not isinstance(token, str) or not token or "\0" in token:
+        return None
+    token = posix(token)
+    if WINDOWS and re.match(r"[A-Za-z]:", token):
         return None
     if token.startswith("/") or token.startswith("~"):
         return None
@@ -315,7 +473,7 @@ def _as_cmd(value, key, where, allow_none):
         return None
     if isinstance(value, str):
         try:
-            value = shlex.split(value)
+            value = split_command(value)
         except ValueError as e:
             raise ConfigError("%s: %s is not a parsable command: %s" % (where, key, e))
     if (not isinstance(value, list) or not value
@@ -969,12 +1127,9 @@ def write_text(path, text, encoding="utf-8", newline="\n"):
             os.fsync(f.fileno())
         if mode is not None:
             os.chmod(tmp, mode)
-        os.replace(tmp, target)
+        replace_file(tmp, target)
     except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
+        drop_temp(tmp)
         raise
 
 
@@ -1004,12 +1159,9 @@ def atomic_write_json(path, data):
             f.write(payload)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, path)
+        replace_file(tmp, path)
     except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
+        drop_temp(tmp)
         raise
 
 
@@ -1078,9 +1230,11 @@ PARTIAL_SUFFIXES = (".crdownload", ".part", ".partial", ".download", ".opdownloa
 OFFICE_EXTS = (".doc", ".docx", ".docm", ".xls", ".xlsx", ".xlsm", ".ppt", ".pptx", ".pptm",
                ".odt", ".ods", ".odp", ".rtf")
 SF_DATALESS = 0x40000000          # macOS: the content is only in the cloud
+RECALL_ATTRIBUTES = 0x00401000    # Windows: RECALL_ON_DATA_ACCESS, OFFLINE
 _CONFLICT_RE = re.compile(r"conflicted copy|conflicting copy|\.sync-conflict-\d{8}|冲突副本|冲突的副本|"
                           r"衝突副本|衝突的副本|競合コピー", re.I)
 _BAD_NAME_RE = re.compile(r'[<>:"|?*\\\x00-\x1f]|[. ]$')
+_DEVICE_NAME_RE = re.compile(r"(?:CON|PRN|AUX|NUL|(?:COM|LPT)[0-9\u00b9\u00b2\u00b3]|CONIN\$|CONOUT\$) *(?:\.|$)", re.I)
 
 
 def busy_name(name, have):
@@ -1103,9 +1257,11 @@ def busy_name(name, have):
 
 
 def cloud_only(path):
-    """True when macOS keeps only the name here and the content in the cloud."""
+    """True when macOS or OneDrive keeps only the name here and the content in the cloud."""
     try:
-        return bool(getattr(os.lstat(path), "st_flags", 0) & SF_DATALESS)
+        st = os.lstat(path)
+        return bool(getattr(st, "st_flags", 0) & SF_DATALESS
+                    or getattr(st, "st_file_attributes", 0) & RECALL_ATTRIBUTES)
     except OSError:
         return False
 
@@ -1126,6 +1282,8 @@ def bad_new_name(name):
     if _BAD_NAME_RE.search(name):
         return 'has a character (< > : " | ? * \\) or an ending (dot, space) that Windows and ' \
                "some sync programs refuse"
+    if WINDOWS and _DEVICE_NAME_RE.match(name):
+        return "is a device name that Windows keeps for itself"
     if len(name.encode("utf-8", "surrogateescape")) > 255:
         return "is longer than 255 bytes"
     return None
@@ -1280,6 +1438,17 @@ def new_run_id(root=None, config=None):
 
 
 def _pid_alive(pid):
+    if WINDOWS:                         # os.kill(pid, 0) would send it a Ctrl+C
+        import ctypes
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.OpenProcess.restype = ctypes.c_void_p
+        handle = k.OpenProcess(0x1000, False, pid)       # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ctypes.get_last_error() == 5          # it exists, access denied
+        handle, code = ctypes.c_void_p(handle), ctypes.c_ulong()
+        got = k.GetExitCodeProcess(handle, ctypes.byref(code))
+        k.CloseHandle(handle)
+        return not got or code.value == 259              # STILL_ACTIVE
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -1327,9 +1496,21 @@ def acquire_lock(root, config=None, stale_seconds=LOCK_STALE_SECONDS):
     os.makedirs(sd, exist_ok=True)
     # held while a stale lock is judged and taken over: without it, one contender
     # could remove the fresh lock of another that was quicker
-    guard = os.open(sd, os.O_RDONLY)
+    if fcntl is None:                   # Windows: a directory cannot be opened, a file can
+        guard = os.open(os.path.join(sd, LOCK_NAME + "-guard"), os.O_RDWR | os.O_CREAT)
+    else:
+        guard = os.open(sd, os.O_RDONLY)
     try:
-        if fcntl is not None:
+        if fcntl is None:
+            for tries_left in range(250, -1, -1):       # LK_LOCK would sleep whole seconds
+                try:
+                    msvcrt.locking(guard, msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if not tries_left:
+                        return False    # others are at it: leave the run to them
+                    time.sleep(0.02)
+        else:
             try:
                 fcntl.flock(guard, fcntl.LOCK_EX)
             except OSError:
@@ -1500,6 +1681,7 @@ def glob_match(pattern, relpath, case_sensitive=True, ancestors=True):
     """
     if not isinstance(pattern, str) or not isinstance(relpath, str):
         return False
+    pattern = posix(pattern)
     key = (pattern, bool(case_sensitive), bool(ancestors))
     rx = _glob_cache.get(key)
     if rx is None:
@@ -1623,9 +1805,9 @@ def _walk(abs_dir, rel_dir, st_rel, dirs, nested):
             st = e.stat(follow_symlinks=False)
         except OSError:
             continue
-        if stat_mod.S_ISLNK(st.st_mode):
+        if stat_mod.S_ISLNK(st.st_mode) or is_junction(st):
             try:
-                target = os.readlink(e.path)
+                target = read_link(e.path)
             except OSError:
                 target = ""
             yield Entry(rel, "symlink", st.st_size, st.st_mtime_ns, target)
@@ -1705,13 +1887,14 @@ def _walk_listed(abs_dir, rel_dir, st_rel, pairs):
             st = e.stat(follow_symlinks=False)
         except OSError:
             continue
-        is_dir = stat_mod.S_ISDIR(st.st_mode)
+        link = stat_mod.S_ISLNK(st.st_mode) or is_junction(st)
+        is_dir = stat_mod.S_ISDIR(st.st_mode) and not link
         if is_skipped(rel, st_rel) or (is_dir and is_virtualenv_dir(e.path)):
             if scoped_glob_match(pairs, rel, True, False) is None:
                 continue
-            if stat_mod.S_ISLNK(st.st_mode):
+            if link:
                 try:
-                    target = os.readlink(e.path)
+                    target = read_link(e.path)
                 except OSError:
                     target = ""
                 yield Entry(rel, "symlink", st.st_size, st.st_mtime_ns, target)
@@ -1995,7 +2178,7 @@ def _list_item(raw, line_no, indent):
         if not m:
             break
         if m.group(2).strip():
-            lead.append(m.group(2).strip())
+            lead.append(posix(m.group(2).strip()))
         pos = m.end()
         # a wrapped token: **`x`**, [`x`](x)
         w = re.match(r"(?:\*+|_+|~+)?(?:\]\([^)\n]*\))?(?:\*+|_+|~+)?", raw[pos:])
@@ -2438,7 +2621,7 @@ def _arg_shape(word):
 
 def _span_tokens(span):
     """Path tokens named by the content of one inline code span."""
-    s = span.strip()
+    s = posix(span.strip())
     if not s or "\n" in s:
         return []
     if not re.search(r"\s", s):
@@ -2463,7 +2646,7 @@ def _link_target(raw):
         return None
     t = t.split("#", 1)[0].split("?", 1)[0]
     try:
-        t = unquote(t, errors="strict")
+        t = posix(unquote(t, errors="strict"))
     except (UnicodeDecodeError, ValueError):
         return None
     if not t or t[0] in "/~" or "\\" in t or any(c in t for c in "<>*{}|$"):

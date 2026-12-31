@@ -28,7 +28,10 @@ _CMAKE_DIR_RE = re.compile(r"^\s*(?:add_subdirectory|include_directories|target_
 _HEREDOC_RE = re.compile(r"^\s*(?:cat|tee|echo|read)\b.*<<-?\s*[\"']?(\w+)")
 _PATH_KEY_RE = re.compile(r"^build$|path|dir|folder|root|source|src|input|output|file|context|workdir|volume", re.I)
 _FILE_CMD_RE = re.compile(r"(?:^\s*(?:-\s+)?|[;&|(`]\s*|\b(?:then|do|else|RUN|run:)\s+)(?:@|sudo\s+)?"
-                          r"(?:COPY|ADD|cp|mv|rm|ls|cat|tar|zip|rsync|scp|find|du|chmod|cd|pushd)\s")
+                          r"(?:COPY|ADD|cp|mv|rm|ls|cat|tar|zip|rsync|scp|find|du|chmod|cd|pushd"
+                          + (r"|(?i:copy|xcopy|robocopy|move|del|type|dir|md|rd|start|call|"
+                             r"(?:Copy|Move|Remove)-Item|Get-(?:ChildItem|Content)|(?:Set|Push)-Location)"
+                             if pc.WINDOWS else "") + r")\s")
 _MATLAB_CMD_RE = re.compile(r"^\s*(?:load|run|open|type|delete|edit|publish)\s+([^\s;,%(=]+)")
 _TEX_ARG_RE = re.compile(r"\\[A-Za-z@]+\*?\s*(?:\[[^\]]*\]\s*)*\{([^{}]+)\}(?:\s*\{([^{}]+)\})?")
 _PY_LEAD = r"^\s*(?:(?:try|else|finally)\s*:|(?:if|except|with)\b[^:]*:)?\s*"
@@ -36,7 +39,9 @@ _PY_IMPORT_RE = re.compile(_PY_LEAD + r"import\s+(.+)$")
 _PY_FROM_RE = re.compile(_PY_LEAD + r"from\s+(\.*)([\w.]*)\s+import\s+(.+)$")
 _JS_FROM_RE = re.compile(r"(?:\bfrom|\bimport|\brequire\s*\(|\bimport\s*\()\s*[\"'](\.{1,2}(?:/[^\"']*)?)[\"']")
 _SELF_RE = re.compile(r"__file__|__dirname|__filename|import\.meta\.(?:url|dirname|filename)|\bmfilename\b"
-                      r"|BASH_SOURCE|dirname\s+(?:--\s+)?[\"']?\$\{?0|\$PSScriptRoot|%~dp0|\$\{0:[ah]")
+                      r"|BASH_SOURCE|dirname\s+(?:--\s+)?[\"']?\$\{?0|\$PSScriptRoot|%~dp0|\$\{0:[ah]"
+                      + (r"|(?i:\$\{?PSScriptRoot|\$PSCommandPath|\$MyInvocation\.MyCommand\.(?:Path|Definition|Source)"
+                         r"|%~\w*[dpf]\w*0)" if pc.WINDOWS else ""))
 _UP_RE = re.compile(r"(?<![\w.])\.\.(?![\w.])")
 
 
@@ -88,14 +93,16 @@ def named_bare(mv, text, rel):
                    for c in (pc.join_rel(here, word), pc.join_rel("", word)))
 
     for n, line in _lines(text):
+        if shell or config:
+            line = pc.command_line(line)
         if shell:
             if heredoc:                     # text a script prints
                 heredoc = None if line.strip() == heredoc else heredoc
                 continue
             m = _HEREDOC_RE.match(line)
             heredoc = m.group(1) if m else None
-        if not any(x in line for x in mv.names):
-            if not (ext in LATEX_EXTS and any(os.path.splitext(x)[0] in line for x in mv.names)):
+        if not mv.has(line, mv.names):
+            if not (ext in LATEX_EXTS and mv.has(line, [os.path.splitext(x)[0] for x in mv.names])):
                 continue
         if re.match(r"\s*(?:#(?!!)|//|;|%|::|rem\s)", line, re.I) or (config and _PROSE_KEY_RE.match(line)):
             continue
@@ -129,7 +136,7 @@ def _json_command(mv, text, rel):
     """A script of package.json, or a value under ``command``."""
     whole = rel.rsplit("/", 1)[-1].lower() in ("package.json", "composer.json")
     for n, line in _lines(text):
-        if not any(x in line for x in mv.names):
+        if not mv.has(line, mv.names):
             continue
         for m in _JSON_CMD_RE.finditer(line):
             key, value = m.group(1), m.group(2).replace('\\"', '"')
@@ -287,9 +294,11 @@ def self_located(mv, text, rel):
             continue
         ups = (len(_UP_RE.findall(line)) + len(re.findall(r"\.parent\b|\b(?:dirname|fileparts)(?:\s*\(|\s+[\"'$-])", line))
                + sum(int(x) + 1 for x in re.findall(r"\.parents\[(\d+)\]", line)))
+        if pc.WINDOWS:
+            ups += len(re.findall(r"\bSplit-Path\b(?!.*-Leaf)", line, re.I))
         # __file__ and $0 are the file; __dirname and its like are its folder already
         ups += max(used) if used else (0 if re.search(
-            r"__dirname|PSScriptRoot|%~dp0|\$\{0:[ah]", line) or ("import.meta" in line and "dirname(" not in line) else -1)
+            r"__dirname|PSScriptRoot|%~dp0|\$\{0:[ah]", line, re.I if pc.WINDOWS else 0) or ("import.meta" in line and "dirname(" not in line) else -1)
         if ups >= inside:
             return n
         m = re.match(r"\s*(?:export\s+|local\s+|const\s+|let\s+|var\s+|\$)?([A-Za-z_]\w*)\s*=(?!=)", line)

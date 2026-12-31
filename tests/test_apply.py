@@ -27,6 +27,8 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 SCRIPTS = HERE.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import windows_help  # noqa: E402,F401
 sys.dont_write_bytecode = True
 
 import pa_common as pc  # noqa: E402
@@ -1154,7 +1156,7 @@ class JournalAndFailureTests(ApplyCase):
         self.assertNotIn(", rolled back", first)
         self.assertIn("Done (1):", res.report)
         self.assertIn("a.md → x/a.md", res.report)
-        self.assertIn("Undo: python3 ", res.report.splitlines()[-1])
+        self.assertIn("Undo: %s " % pc.PYTHON, res.report.splitlines()[-1])
         self.assertIn(res.run_id, res.report.splitlines()[-1])
         self.assertEqual(len(res.summary["applied"]), 1)
 
@@ -2605,7 +2607,7 @@ class ReportTests(ApplyCase):
         self.assertEqual(lines[0], "Applied 2 changes, 7 open items")
         heads = [ln.split(" (")[0] for ln in lines if not ln.startswith("- ")][1:]
         self.assertEqual(heads[1:], ["Done", "Noticed, not handled", "Needs your decision",
-                                     "Refused", "Undo: python3 " + lines[-1].split(" ", 2)[2]])
+                                     "Refused", "Undo: %s " % pc.PYTHON + lines[-1].split(" ", 2)[2]])
         self.assertIn("Run %s (session) — weekly tidy" % res.run_id, lines[1])
         self.assertIn("Done (2):", lines)
         self.assertIn("- moved 1 file: draft v2.md → archive/2026/draft v2.md", lines)
@@ -2623,8 +2625,8 @@ class ReportTests(ApplyCase):
         self.assertIn("Refused (1):", lines)
         self.assertIn("- edit raw data/r.csv: file raw data/r.csv: protected by `raw data/`",
                       lines)
-        self.assertEqual(lines[-1], "Undo: python3 %s --root %s %s" % (
-            shlex.quote(str(SCRIPTS / "pa_undo.py")), shlex.quote(self.root), res.run_id))
+        self.assertEqual(lines[-1], "Undo: %s %s --root %s %s" % (
+            pc.PYTHON, shlex.quote(str(SCRIPTS / "pa_undo.py")), shlex.quote(self.root), res.run_id))
         self.assertLess(len(lines), 40)
         with open(os.path.join(self.sd, "reports", res.run_id + ".md"), encoding="utf-8") as f:
             self.assertEqual(f.read(), report)
@@ -2634,7 +2636,7 @@ class ReportTests(ApplyCase):
     def test_the_undo_line_is_a_command_that_works(self):
         res = self.ok([move("draft v2.md", "archive/2026/draft v2.md")])
         cmd = shlex.split(self.last_report().splitlines()[-1][len("Undo: "):])
-        self.assertEqual(cmd[0], "python3")
+        self.assertEqual(cmd[0], pc.PYTHON)
         proc = subprocess.run([sys.executable] + cmd[1:], stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE)
         self.assertEqual(proc.returncode, 0, proc.stderr.decode())
@@ -2659,7 +2661,7 @@ class ReportTests(ApplyCase):
         self.after = self.scan([f[2]])
         res = self.ok([append("STATUS.md", "x")], findings=f)
         self.assertIn("- unmapped (1): tmp files", res.report)
-        self.assertNotIn("scratch", res.report)
+        self.assertNotIn("scratch", res.report.split("Undo: ")[0])
         self.assertEqual(res.report.splitlines()[0], "Applied 1 change, 1 open item")
 
     def test_long_lists_are_capped_and_counted(self):
@@ -3370,7 +3372,7 @@ class ArchiveLinesTests(ArchiveLinesCase):
                 for name in names:
                     full = os.path.join(dirpath, name)
                     with open(full, "rb") as f:
-                        out[os.path.relpath(full, run).split("/", 1)[1]] = sha1(f.read())
+                        out[os.path.relpath(full, run).replace(os.sep, "/").split("/", 1)[1]] = sha1(f.read())
             return out
 
         def spy(meth):

@@ -5,9 +5,9 @@ description: Project folder architecture expert - keeps ONE project folder clear
 
 # project-architect
 
-One project folder, three things kept clear:
+One project, three things kept clear:
 
-- **Rules** — `AGENTS.md` (older projects: `CLAUDE.md`) and the rule files it leads to.
+- **Rules** — `AGENTS.md` (older: `CLAUDE.md`) and the rule files it leads to.
 - **Files** — everything sits where the rules say.
 - **Memory** — status, decisions, facts, inbox.
 
@@ -26,11 +26,11 @@ You write a plan; scripts scan, apply, journal and undo. Never move or edit proj
 | "what is related to X" | `python3 <skill>/scripts/pa_scan.py --root <project> --related <X>` |
 | "what is pending" | read `pending.json` and `last-report.md` in `<project>/.claude/project-architect/`; act on an answer through a plan, then set `"answered"` on that question |
 
-`<skill>` is this skill's directory; call scripts by full path. `<project>` is the project folder, never its parent, unless the outer folder's rules map this one (the scan warns).
+`<skill>`: this skill's directory; call scripts by full path, on Windows with `python`. `<project>`: the project folder, never its parent, unless the outer folder's rules map this one (the scan warns).
 
 ## The run — five steps for New and Upgrade
 
-Each step ends with one printed line: `[project-architect] <step>: …`.
+End each step with one printed line: `[project-architect] <step>: …`.
 
 1. **Read.** `python3 <skill>/scripts/pa_scan.py --root <project> --json <tmp>/scan.json`. Then read the entry file, every rule file it reaches, the memory files, and enough of the disk to know each top-level entry. Print findings by type.
 2. **Judge the scenario.** Read `references/kinds.md` in full. Print ownership, tags and kinds.
@@ -48,7 +48,7 @@ A narrow request changes only what it names; report the rest.
 ## How bold to be
 
 - Restructure in one pass, folders too; an entry file mixing rules, history and status gets rebuilt.
-- Decide yourself. Two readings equally supported: put it in the plan's `questions` and carry on. Told not to ask? Decide those too, and report it.
+- Decide yourself. Two readings equally supported: put it in the plan's `questions` and carry on. Told not to ask: decide those, and report it.
 - What one undo reverses needs no approval first.
 
 ## Limits that hold in every use

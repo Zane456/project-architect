@@ -28,6 +28,8 @@ REPO = HERE.parent
 SCRIPTS = REPO / "scripts"
 SCAN = str(SCRIPTS / "pa_scan.py")
 sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import windows_help  # noqa: E402,F401
 sys.dont_write_bytecode = True
 
 import pa_common as pc  # noqa: E402
@@ -41,7 +43,7 @@ DAY = 86400
 
 def put(root, rel, data="", age_days=None):
     """Create a file (str -> UTF-8) with parent dirs; optionally back-date it."""
-    p = os.path.join(str(root), rel)
+    p = os.path.join(str(root), *rel.split("/"))
     os.makedirs(os.path.dirname(p), exist_ok=True)
     with open(p, "wb") as f:
         f.write(data if isinstance(data, bytes) else data.encode("utf-8"))
@@ -85,8 +87,8 @@ class ScanCase(unittest.TestCase):
         os.makedirs(self.root)
         self.home = os.path.join(self.tmp, "home")
         os.makedirs(self.home)
-        self._env = dict((k, os.environ.get(k)) for k in ("HOME", pc.STATE_DIR_ENV))
-        os.environ["HOME"] = self.home
+        self._env = dict((k, os.environ.get(k)) for k in ("HOME", "USERPROFILE", pc.STATE_DIR_ENV))
+        os.environ["HOME"] = os.environ["USERPROFILE"] = self.home
         os.environ.pop(pc.STATE_DIR_ENV, None)
 
     def tearDown(self):
@@ -119,7 +121,7 @@ class ScanCase(unittest.TestCase):
         return sorted(f["path"] for f in self.found(result, ftype))
 
     def cli(self, *args):
-        env = dict(os.environ, HOME=self.home)
+        env = dict(os.environ, HOME=self.home, USERPROFILE=self.home)
         return subprocess.run([sys.executable, "-B", SCAN] + list(args), env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               universal_newlines=True)
@@ -259,7 +261,7 @@ class OutputTests(ScanCase):
     def test_output_is_utf8_whatever_the_terminal_encoding(self):
         self.put("CLAUDE.md", "# P\n`笔记/缺.md`\n")
         self.put("笔记/有.md")
-        env = dict(os.environ, HOME=self.home, PYTHONIOENCODING="ascii", LC_ALL="C", LANG="C")
+        env = dict(os.environ, HOME=self.home, USERPROFILE=self.home, PYTHONIOENCODING="ascii", LC_ALL="C", LANG="C")
         p = subprocess.run([sys.executable, "-B", SCAN, "--root", self.root, "--no-inbound"],
                            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.assertEqual(p.returncode, 0, p.stderr)

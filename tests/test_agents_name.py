@@ -80,8 +80,13 @@ class NameTests(NameCase):
         self.assertEqual(self.found("agents-shadowed"), [])
         os.unlink(os.path.join(self.root, "CLAUDE.md"))
         self.w("../.claude/CLAUDE.md")
-        with mock.patch.dict(os.environ, HOME=os.path.dirname(self.root)):
-            self.assertEqual(self.found("agents-shadowed"), [])
+        with mock.patch.dict(os.environ, HOME=os.path.dirname(self.root),
+                             USERPROFILE=os.path.dirname(self.root)):
+            if os.name != "nt":
+                self.assertEqual(self.found("agents-shadowed"), [])
+            else:                       # TEMP lies under the real home, which may have such a file
+                self.assertEqual([b for f in self.found("agents-shadowed") for b in f["by"]
+                                  if b.startswith(os.path.realpath(os.path.dirname(self.root)))], [])
 
     def test_rename_and_undo(self):
         self.w("CLAUDE.md", "# P\n\n- `units/a/CLAUDE.md` — unit\n\n@STATUS.md\n")

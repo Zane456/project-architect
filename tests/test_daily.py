@@ -27,6 +27,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SCRIPTS = HERE.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import windows_help  # noqa: E402,F401
 sys.dont_write_bytecode = True
 
 import pa_common as pc  # noqa: E402
@@ -225,7 +227,7 @@ def snapshot(top):
     for dirpath, dirnames, filenames in os.walk(top):
         for name in dirnames + filenames:
             p = os.path.join(dirpath, name)
-            rel = os.path.relpath(p, top)
+            rel = os.path.relpath(p, top).replace(os.sep, "/")
             st = os.lstat(p)
             if os.path.islink(p):
                 out[rel] = ("link", os.readlink(p))
@@ -240,7 +242,7 @@ def snapshot(top):
 class DailyCase(unittest.TestCase):
     """A project, a control directory for the stand-ins, a fake home."""
 
-    root_name = "my 项目 & co|x"      # spaces, CJK and shell metacharacters
+    root_name = "my 项目 & co'x" if os.name == "nt" else "my 项目 & co|x"   # shell metacharacters
 
     def setUp(self):
         if WORK_BASE:
@@ -252,9 +254,9 @@ class DailyCase(unittest.TestCase):
         self.sessions = os.path.join(self.tmp, "sessions")
         for d in (self.root, self.ctl, self.home, self.sessions):
             os.makedirs(d)
-        self.sd = os.path.join(self.root, pc.DEFAULT_STATE_DIR)
+        self.sd = os.path.join(self.root, *pc.DEFAULT_STATE_DIR.split("/"))
         self._env = {}
-        for name, value in (("HOME", self.home), (pc.STATE_DIR_ENV, None),
+        for name, value in (("HOME", self.home), ("USERPROFILE", self.home), (pc.STATE_DIR_ENV, None),
                             ("CLAUDE_CONFIG_DIR", None), ("PA_SCAN_CMD", None),
                             ("PA_APPLY_CMD", None), ("PA_UNDO_CMD", None)):
             self._env[name] = os.environ.get(name)
@@ -408,9 +410,9 @@ class PipelineTests(DailyCase):
                       "| default: keep", text)
         self.assertIn("Refused (0):", text)
         # the finding the observation speaks for is not listed a second time
-        self.assertEqual(text.count("scratch"), 3)
-        self.assertEqual(lines[-1], "Undo: python3 %s --root %s 20990101-000001"
-                         % (shlex.quote(str(SCRIPTS / "pa_undo.py")), shlex.quote(self.root)))
+        self.assertEqual("\n".join(lines[:-1]).count("scratch"), 3)
+        self.assertEqual(lines[-1], "Undo: %s %s --root %s 20990101-000001"
+                         % (pc.PYTHON, shlex.quote(str(SCRIPTS / "pa_undo.py")), shlex.quote(self.root)))
         self.assertLess(len(lines), 40)
         self.assertEqual(read(os.path.join(self.sd, "reports", "20990101-000001.md")),
                          self.report())
@@ -1368,7 +1370,7 @@ class FailureTests(DailyCase):
         code, _ = self.daily()
         self.assertFailed(code, "could not be undone automatically",
                           "changes of run 20990101-000001 are still applied")
-        self.assertTrue(self.report().splitlines()[-1].startswith("Undo: python3 "))
+        self.assertTrue(self.report().splitlines()[-1].startswith("Undo: %s " % pc.PYTHON))
         self.assertTrue(self.report().splitlines()[-1].endswith(" 20990101-000001"))
 
     def test_pre_existing_dead_pointers_do_not_undo(self):
@@ -1413,6 +1415,7 @@ class FailureTests(DailyCase):
         self.assertTrue(self.report().splitlines()[-1].endswith(" 20990101-000001"))
         self.assertNotIn("fingerprint", self.state())
 
+    @unittest.skipIf(os.name == "nt", "Windows ends a process without telling it")
     def test_sigterm_releases_the_lock_and_reports(self):
         self.ctl_write("planner.sleep", "60")
         proc = subprocess.Popen([sys.executable, "-B", str(SCRIPTS / "pa_daily.py")] + self.argv(),
@@ -1890,6 +1893,7 @@ class HookTests(DailyCase):
         self.assertEqual((proc.returncode, proc.stderr), (0, b""))
         self.assertThreeLinesAtMost(proc.stdout.decode("utf-8"))
 
+    @unittest.skipIf(os.name == "nt", "no such name can exist on Windows")
     def test_a_line_break_in_the_project_path_cannot_add_a_line(self):
         normal = self.root
         flat = lambda p: " ".join(p.splitlines())      # noqa: E731   the path as the hook prints it
@@ -2098,7 +2102,7 @@ class ApplyContractTests(DailyCase):
         self.assertTrue(lines[0].endswith("changes of run 20990101-000001 are still applied"),
                         lines[0])
         self.assertNotIn("rolled back", lines[0])
-        self.assertTrue(lines[-1].startswith("Undo: python3 "))
+        self.assertTrue(lines[-1].startswith("Undo: %s " % pc.PYTHON))
         self.assertTrue(lines[-1].endswith(" 20990101-000001"))
         self.assertNotIn("fingerprint", self.state())
         self.assertUnlocked()

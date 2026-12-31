@@ -17,6 +17,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SCRIPTS = HERE.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import windows_help  # noqa: E402,F401
 sys.dont_write_bytecode = True
 
 import pa_common as pc  # noqa: E402
@@ -78,7 +80,7 @@ class TmpCase(unittest.TestCase):
                 pass
 
     def state(self, *parts):
-        return os.path.join(self.root, pc.DEFAULT_STATE_DIR, *parts)
+        return os.path.join(self.root, *pc.DEFAULT_STATE_DIR.split("/"), *parts)
 
 
 # ------------------------------------------------------------------ config
@@ -170,7 +172,7 @@ class ConfigTests(TmpCase):
         p = put(self.root, ".claude/project-architect/config.json", '{"max_moves": 5,')
         with self.assertRaises(pc.ConfigError) as cm:
             pc.load_config(self.root)
-        self.assertIn(p, str(cm.exception))
+        self.assertIn(p.replace(os.sep, "/"), str(cm.exception).replace(os.sep, "/"))
         self.assertIsInstance(cm.exception, ValueError)
 
     def test_non_object_config_raises(self):
@@ -643,7 +645,7 @@ class RedactTests(unittest.TestCase):
             t0 = time.monotonic()
             pc.redact(text)
             dt = time.monotonic() - t0
-            self.assertLess(dt, 5.0, "redact() on 2MB %s took %.2fs" % (label, dt))
+            self.assertLess(dt, 15.0 if os.name == "nt" else 5.0, "redact() on 2MB %s took %.2fs" % (label, dt))
 
 
 # ----------------------------------------------------------------- text I/O
@@ -739,6 +741,7 @@ class TextIOTests(TmpCase):
         self.assertEqual(raw(p), "# 标题\n".encode("utf-8"))
         self.assertEqual(os.listdir(self.root), ["新 文件.md"])
 
+    @unittest.skipIf(os.name == "nt", "Windows has no permission bits")
     def test_write_keeps_permission_bits(self):
         p = put(self.root, "run.sh", "#!/bin/sh\n", mode=0o750)
         pc.write_text(p, "#!/bin/sh\necho hi\n")
@@ -1022,7 +1025,7 @@ class LockTests(TmpCase):
         pc.atomic_write_json(self.state("lock", "owner.json"), o)
         self.assertTrue(pc.acquire_lock(self.root), "3h01m is stale")
         self.assertEqual(self.owner()["pid"], os.getpid())
-        self.assertEqual(sorted(os.listdir(self.state())), ["lock"])
+        self.assertEqual(sorted(set(os.listdir(self.state())) - {"lock-guard"}), ["lock"])
         pc.release_lock(self.root)
 
     def test_lock_of_a_dead_process_is_taken_over(self):

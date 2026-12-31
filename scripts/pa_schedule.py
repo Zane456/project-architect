@@ -23,7 +23,7 @@ into .claude/settings.json, the others' files are in pa_hooks.py.
    macOS: a launchd property list in ~/Library/LaunchAgents (or
    --launch-agents-dir), loaded with launchctl unless --no-load is given or
    another directory was named. Elsewhere: the crontab line is printed and
-   the crontab is left alone.
+   the crontab is left alone. Not on Windows: use --when open there.
 2. a SessionStart hook merged into <project>/.claude/settings.json that runs
    "pa_daily.py --hook-summary". Existing keys and hooks are kept; installing
    twice leaves one entry. --no-hook leaves settings.json alone, for a
@@ -567,7 +567,7 @@ def install_open(ctx, old, extra, claude, command, settings_existed, claude_dir_
                                                 for x in open_argv(ctx.root, "hermes", ctx.args.every))))
     say("These files hold paths of this computer: keep them out of a shared repository.")
     say("Log: %s" % ctx.log)
-    say("Remove with: python3 %s uninstall --root %s"
+    say("Remove with: " + pc.PYTHON + " %s uninstall --root %s"
         % (shlex.quote(os.path.join(SCRIPTS, "pa_schedule.py")), shlex.quote(ctx.root)))
     return code
 
@@ -675,7 +675,7 @@ def cmd_install(ctx):
             "(the crontab is not edited for you):")
         say(line)
     say("Log: %s" % ctx.log)
-    say("Remove with: python3 %s uninstall --root %s"
+    say("Remove with: " + pc.PYTHON + " %s uninstall --root %s"
         % (shlex.quote(os.path.join(SCRIPTS, "pa_schedule.py")), shlex.quote(ctx.root)))
     return code
 
@@ -905,6 +905,8 @@ def install_options(args):
                 "opened in an agent) or \"nightly\" (at a fixed time)")
     if args.every is not None and args.every < 1:
         return "--every must be 1 or more"
+    if args.when == "nightly" and pc.WINDOWS and not args.scheduler:
+        return "--when nightly is not available on Windows; use --when open"
     if args.when == "nightly":
         return "--agents belongs to --when open" if args.agents else None
     if args.no_hook or args.hour is not None or args.minute is not None:
